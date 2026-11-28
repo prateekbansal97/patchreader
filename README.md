@@ -16,7 +16,7 @@ brew install prateekbansal97/patchreader/patchreader
 Ubuntu (amd64, built on 24.04): download the `.deb` from the [latest release](https://github.com/prateekbansal97/patchreader/releases/latest), then:
 
 ```
-sudo apt install ./patchreader_1.0.0_amd64.deb
+sudo apt install ./patchreader_1.1.0_amd64.deb
 ```
 
 ## Usage
@@ -138,7 +138,7 @@ to `fuzz-crash.diff`.
 | `src/render.c` | frames: header, gutters, rows, side-by-side panels, selection, bottom bar, file list, help |
 | `src/main.c` | options and the main loop |
 
-### Side by side, wrapping and selecting text
+## Side by side, wrapping and selecting text
 
 `s` shows the old text on the left and the new text on the right, with both
 line numbers in the middle and an empty column at each edge. Removed and added
