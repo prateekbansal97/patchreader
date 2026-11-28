@@ -25,6 +25,7 @@ static void usage(FILE *out) {
           "  --no-color     draw without colors (also set by NO_COLOR)\n"
           "  --list         print one summary line per file and exit\n"
           "  --no-history   do not read or write ~/.patchreader_history (earlier searches)\n"
+          "  --no-mouse     do not use the mouse (the terminal selects text itself)\n"
           "  --dump         print every file's rows as plain text and exit\n"
           "  -h, --help     show this help\n"
           "  -V, --version  show version\n",
@@ -73,7 +74,30 @@ static void remember(const char *path, const Nav *n) {
     history_save(&disk, path);
 }
 
-static int run_ui(const Patch *patch, bool mono, bool keep_history) {
+/* Sends the selected text to the terminal's clipboard (the OSC 52 escape). */
+static void copy_selection(const Model *m, Nav *n) {
+    enum { MAX_COPY = 60000 }; /* many terminals ignore longer clipboard requests */
+    Buf text;
+    buf_init(&text);
+    render_selection_text(m, &n->sel, &text);
+    if (text.len == 0) {
+        snprintf(n->status, sizeof n->status, "Nothing to copy");
+    } else if (text.len > MAX_COPY) {
+        snprintf(n->status, sizeof n->status, "Selection too large to copy (%zu bytes)", text.len);
+    } else {
+        Buf seq;
+        buf_init(&seq);
+        buf_puts(&seq, "\x1b]52;c;");
+        buf_base64(&seq, text.data, text.len);
+        buf_putc(&seq, '\a');
+        term_write(seq.data, seq.len);
+        buf_free(&seq);
+        snprintf(n->status, sizeof n->status, "Copied %zu bytes to the clipboard", text.len);
+    }
+    buf_free(&text);
+}
+
+static int run_ui(const Patch *patch, bool mono, bool keep_history, bool use_mouse) {
     Model m;
     model_build(&m, patch, vec_at(&patch->files, 0));
     if (!term_init()) {
@@ -85,6 +109,9 @@ static int run_ui(const Patch *patch, bool mono, bool keep_history) {
     Nav nav;
     nav_init(&nav, patch->files.len);
     nav.patch = patch;
+    nav.mouse = use_mouse;
+    bool mouse_on = use_mouse;
+    term_mouse(use_mouse);
     History hist;
     history_init(&hist);
     char hpath[1024];
@@ -103,6 +130,17 @@ static int run_ui(const Patch *patch, bool mono, bool keep_history) {
     bool clear = true;
     while (!nav.quit) {
         term_size(&v.rows, &v.cols);
+        size_t wrap_cols = nav.wrap ? render_wrap_cols(&m, nav.split, v.cols) : 0;
+        if (nav.split != m.split || wrap_cols != m.wrap) { /* keep the same text at the top */
+            size_t row = model_row_of_view(&m, nav.top);
+            model_set_layout(&m, nav.split, wrap_cols);
+            nav.top = model_view_of_row(&m, row);
+        }
+        if (nav.mouse != mouse_on) {
+            mouse_on = nav.mouse;
+            term_mouse(mouse_on);
+        }
+        v.sel = &nav.sel;
         nav_clamp(&nav, &m, v.rows, v.cols);
         v.model = &m;
         v.file_idx = nav.file;
@@ -133,6 +171,13 @@ static int run_ui(const Patch *patch, bool mono, bool keep_history) {
         if (nav_key(&nav, k, &m, v.rows, v.cols)) {
             model_free(&m);
             model_build(&m, patch, vec_at(&patch->files, nav.file));
+            model_set_layout(&m, nav.split, nav.wrap ? render_wrap_cols(&m, nav.split, v.cols) : 0);
+            if (nav.top_is_row) nav.top = model_view_of_row(&m, nav.top);
+            nav.top_is_row = false;
+        }
+        if (nav.copy) {
+            nav.copy = false;
+            copy_selection(&m, &nav);
         }
         if (nav.hist_dirty) {
             nav.hist_dirty = false;
@@ -149,6 +194,7 @@ int main(int argc, char **argv) {
     bool list = false;
     bool dump = false;
     bool keep_history = true;
+    bool use_mouse = true;
     const char *no_color_env = getenv("NO_COLOR");
     bool mono = no_color_env != NULL && no_color_env[0] != '\0';
     int i = 1;
@@ -164,6 +210,10 @@ int main(int argc, char **argv) {
         }
         if (strcmp(a, "--no-history") == 0) {
             keep_history = false;
+            continue;
+        }
+        if (strcmp(a, "--no-mouse") == 0) {
+            use_mouse = false;
             continue;
         }
         if (strcmp(a, "--dump") == 0) {
@@ -222,7 +272,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (!dump && !list && isatty(STDOUT_FILENO)) {
-        int rc = run_ui(&patch, mono, keep_history);
+        int rc = run_ui(&patch, mono, keep_history, use_mouse);
         patch_free(&patch);
         buf_free(&buf);
         return rc;

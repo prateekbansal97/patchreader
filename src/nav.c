@@ -82,8 +82,9 @@ static bool search_step(Nav *n, const Model *m, int dir, int rows) {
     bool all = n->scope_all && n->patch != NULL && n->patch->files.len > 1;
     size_t nfiles = all ? n->patch->files.len : 1;
     bool have = n->hit != SIZE_MAX && n->hit < m->rows.len;
-    size_t from_next = have ? n->hit + 1 : n->top;
-    size_t from_prev = have ? n->hit : n->top;
+    size_t top_row = model_row_of_view(m, n->top);
+    size_t from_next = have ? n->hit + 1 : top_row;
+    size_t from_prev = have ? n->hit : top_row;
 
     /* Matches are ordered by (file, row); the search starts at (n->file, from_*). */
     size_t first_f = SIZE_MAX, first_r = SIZE_MAX, last_f = SIZE_MAX, last_r = SIZE_MAX;
@@ -160,10 +161,12 @@ static bool search_step(Nav *n, const Model *m, int dir, int rows) {
         n->file = found_f;
         n->left = 0;
         n->top = found_r > body / 3 ? found_r - body / 3 : 0;
+        n->top_is_row = true; /* the new file's layout is not known yet */
     } else {
         size_t end;
-        if (found_r < n->top || !checked_add(n->top, body, &end) || found_r >= end) {
-            n->top = found_r > body / 3 ? found_r - body / 3 : 0;
+        size_t found_v = model_view_of_row(m, found_r);
+        if (found_v < n->top || !checked_add(n->top, body, &end) || found_v >= end) {
+            n->top = found_v > body / 3 ? found_v - body / 3 : 0;
             size_t max_top = render_max_top(m, rows);
             if (n->top > max_top) n->top = max_top;
         }
@@ -315,6 +318,59 @@ void nav_clamp(Nav *n, const Model *m, int rows, int cols) {
     pick_fit(n, rows);
 }
 
+/* Wheel scrolling and selecting text with the left button. */
+static void mouse_event(Nav *n, Key k, const Model *m, int rows, int cols) {
+    size_t body = render_body_rows(rows);
+    size_t max_top = render_max_top(m, rows);
+    int y = k.y - 2; /* row of the diff body, negative above it */
+    int panel;
+    size_t col;
+
+    switch (k.ch) {
+    case MOUSE_WHEEL_UP: n->top = scroll_up(n->top, 3); break;
+    case MOUSE_WHEEL_DOWN: n->top = scroll_down(n->top, 3, max_top); break;
+    case MOUSE_PRESS:
+        n->sel.active = false;
+        n->dragging = false;
+        if (y < 0 || (size_t)y >= body) break;
+        if (render_hit(m, cols, n->left, n->top + (size_t)y, k.x, -1, &panel, &col)) {
+            n->dragging = true;
+            n->sel.panel = panel;
+            n->sel.av = n->sel.cv = n->top + (size_t)y;
+            n->sel.ac = n->sel.cc = col;
+        }
+        break;
+    case MOUSE_DRAG: {
+        if (!n->dragging) break;
+        size_t view;
+        if (y < 0) { /* dragging above or below the text scrolls it */
+            n->top = scroll_up(n->top, 1);
+            view = n->top;
+        } else if ((size_t)y >= body) {
+            n->top = scroll_down(n->top, 1, max_top);
+            view = n->top + (body ? body - 1 : 0);
+        } else {
+            view = n->top + (size_t)y;
+        }
+        size_t last = model_view_len(m);
+        if (last == 0) break;
+        if (view >= last) view = last - 1;
+        if (!render_hit(m, cols, n->left, view, k.x, n->sel.panel, &panel, &col)) col = 0;
+        n->sel.cv = view;
+        n->sel.cc = col;
+        n->sel.active = true;
+        break;
+    }
+    case MOUSE_RELEASE:
+        if (!n->dragging) break;
+        n->dragging = false;
+        if (n->sel.active && (n->sel.av != n->sel.cv || n->sel.ac != n->sel.cc)) n->copy = true;
+        else n->sel.active = false;
+        break;
+    default: break;
+    }
+}
+
 bool nav_key(Nav *n, Key k, const Model *m, int rows, int cols) {
     size_t body = render_body_rows(rows);
     size_t page = body > 1 ? body - 1 : 1;
@@ -323,6 +379,12 @@ bool nav_key(Nav *n, Key k, const Model *m, int rows, int cols) {
     size_t max_left = render_max_left(m, cols);
     size_t h;
 
+    if (k.type == KEY_MOUSE) {
+        if (n->mode == NAV_VIEW) mouse_event(n, k, m, rows, cols);
+        return false;
+    }
+    n->sel.active = false; /* any key drops the selection */
+    n->dragging = false;
     if (n->mode == NAV_PICK) return pick_key(n, k, rows);
     if (n->mode == NAV_SEARCH) return search_key(n, k, m, rows);
     if (n->mode == NAV_HELP) {
@@ -367,18 +429,33 @@ bool nav_key(Nav *n, Key k, const Model *m, int rows, int cols) {
         case '$': n->left = max_left; break;
         case '}':
         case 'J':
-            h = next_hunk(m, n->top);
-            if (h != SIZE_MAX) n->top = h > max_top ? max_top : h;
+            h = next_hunk(m, model_row_of_view(m, n->top));
+            if (h != SIZE_MAX) {
+                h = model_view_of_row(m, h);
+                n->top = h > max_top ? max_top : h;
+            }
             break;
         case '{':
         case 'K':
-            h = prev_hunk(m, n->top);
-            if (h != SIZE_MAX) n->top = h;
+            h = prev_hunk(m, model_row_of_view(m, n->top));
+            if (h != SIZE_MAX) n->top = model_view_of_row(m, h);
             break;
         case 'f':
             n->mode = NAV_PICK;
             n->pick = n->file;
             pick_fit(n, rows);
+            break;
+        case 's':
+            n->split = !n->split;
+            snprintf(n->status, sizeof n->status, "Side-by-side %s", n->split ? "on" : "off");
+            break;
+        case 'w':
+            n->wrap = !n->wrap;
+            snprintf(n->status, sizeof n->status, "Line wrapping %s", n->wrap ? "on" : "off");
+            break;
+        case 'm':
+            n->mouse = !n->mouse;
+            snprintf(n->status, sizeof n->status, "Mouse %s", n->mouse ? "on: drag to select and copy" : "off: the terminal selects text");
             break;
         case '?': n->mode = NAV_HELP; break;
         case '/':

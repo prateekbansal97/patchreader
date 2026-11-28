@@ -7,6 +7,7 @@
 #include "history.h"
 #include "input.h"
 #include "model.h"
+#include "render.h"
 
 typedef enum {
     NAV_VIEW,   /* reading the diff */
@@ -38,6 +39,13 @@ typedef struct {
     size_t hist_pos;               /* entry shown in the prompt, SIZE_MAX when typing fresh text */
     char draft[NAV_TEXT_MAX];      /* what was typed before browsing the history */
     size_t draft_len;
+    bool split;                    /* side-by-side layout wanted (the caller applies it to the model) */
+    bool wrap;                     /* wrapped lines wanted (likewise) */
+    bool mouse;                    /* mouse reporting wanted (the caller switches the terminal) */
+    Selection sel;                 /* text selected with the mouse */
+    bool dragging;                 /* the left button is down */
+    bool copy;                     /* a selection was just made: the caller copies it */
+    bool top_is_row;               /* top holds a model row, not a screen row: the caller converts it */
     bool hist_dirty;               /* a search was added: The caller saves the history */
     char status[NAV_TEXT_MAX + 160]; /* message for the bottom bar, "" if none */
 } Nav;

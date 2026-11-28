@@ -42,6 +42,7 @@ void buf_reserve(Buf *b, size_t extra);
 void buf_append(Buf *b, const void *src, size_t n); /* src must not alias b */
 void buf_puts(Buf *b, const char *s);
 void buf_putc(Buf *b, char c);
+void buf_base64(Buf *b, const void *src, size_t n); /* appends the Base64 text of src */
 
 /* Growable array of fixed-size elements. */
 typedef struct {

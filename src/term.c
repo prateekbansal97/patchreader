@@ -24,6 +24,7 @@ static struct termios g_orig;
 static struct termios g_raw;
 static volatile sig_atomic_t g_screen; /* 1 while raw mode + alternate screen are active */
 static volatile sig_atomic_t g_winch;  /* set by SIGWINCH and SIGCONT */
+static volatile sig_atomic_t g_mouse;  /* mouse reporting wanted */
 
 static unsigned char g_in[64];
 static size_t g_inlen;
@@ -36,10 +37,15 @@ static void enter_tty(void) {
     ssize_t w = write(g_fd, seq, sizeof seq - 1);
     (void)w;
     g_screen = 1;
+    if (g_mouse) {
+        static const char on[] = "\x1b[?1002h\x1b[?1006h";
+        w = write(g_fd, on, sizeof on - 1);
+        (void)w;
+    }
 }
 
 static void restore_tty(void) {
-    static const char seq[] = "\x1b[0m\x1b[?25h\x1b[?1049l";
+    static const char seq[] = "\x1b[?1006l\x1b[?1002l\x1b[0m\x1b[?25h\x1b[?1049l";
     if (!g_screen) return;
     g_screen = 0;
     ssize_t w = write(g_fd, seq, sizeof seq - 1);
@@ -121,6 +127,14 @@ bool term_init(void) {
     return true;
 }
 
+void term_mouse(bool on) {
+    static const char yes[] = "\x1b[?1002h\x1b[?1006h", no[] = "\x1b[?1006l\x1b[?1002l";
+    g_mouse = on;
+    if (g_fd < 0 || !g_screen) return;
+    if (on) term_write(yes, sizeof yes - 1);
+    else term_write(no, sizeof no - 1);
+}
+
 void term_size(int *rows, int *cols) {
     struct winsize ws;
     *rows = 24;
@@ -144,7 +158,7 @@ void term_write(const char *s, size_t n) {
 }
 
 Key term_read_key(void) {
-    Key key;
+    Key key = {KEY_NONE, 0, 0, 0};
     for (;;) {
         if (g_winch) {
             g_winch = 0;

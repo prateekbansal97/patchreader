@@ -24,6 +24,10 @@ void term_size(int *rows, int *cols);
  * (or after resuming from Ctrl-Z) and KEY_EOF if the terminal is gone. */
 Key term_read_key(void);
 
+/* Turns mouse reporting (button presses, drags and the wheel) on or off.
+ * It is switched off again whenever the terminal is restored. */
+void term_mouse(bool on);
+
 /* Writes all n bytes to the terminal. */
 void term_write(const char *s, size_t n);
 

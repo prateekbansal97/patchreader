@@ -43,6 +43,7 @@ patchreader [options] <patch-file | ->
 
   --no-color     draw without colors (also set by NO_COLOR)
   --no-history   do not read or write the search history
+  --no-mouse     do not use the mouse (the terminal selects text itself)
   --list         print one summary line per file and exit
   --dump         print every file's rows as plain text and exit
   -h, --help     -V, --version
@@ -53,8 +54,8 @@ text and exits. `-` reads the patch from standard input. Keys are always read
 from the terminal (`/dev/tty`).
 
 Colors are 24-bit when `COLORTERM` is `truecolor` or `24bit`, otherwise the
-256-color palette. Without colors, a `+` or `-` in the gutter marks changed
-rows and changed words are shown in reverse video.
+256-color palette. Without colors, a +, - or ~ in the gutter marks changed
+rows and changed words are shown in reverse video. 
 
 ### Keys
 
@@ -68,6 +69,9 @@ rows and changed words are shown in reverse video.
 | `}` `{`, `J` `K` | next / previous hunk |
 | `]` `[`, `Tab` `Shift-Tab` | next / previous file |
 | `f` | file list (`j`/`k`, `Enter` opens, `Esc` closes) |
+| `s` | side-by-side view on / off |
+| `w` | wrap long lines on / off |
+| `m` | mouse on / off |
 | `/` | search the current file (smart case); `n` `N` next / previous match; `Up` `Down` in the prompt: earlier searches |
 | `F` | search all files; `n` `N` then go on into the other files and wrap around the whole patch |
 | `?` | help |
@@ -127,12 +131,34 @@ to `fuzz-crash.diff`.
 | --- | --- |
 | `src/util.c` | buffers, vectors, arena, checked arithmetic, file reading |
 | `src/patch.c` | parser: files, hunks, lines |
-| `src/model.c` | one file as screen rows; line numbers; change pairing |
-| `src/worddiff.c` | changed words between two lines |
-| `src/text.c` | UTF-8, display width, safe text windows |
-| `src/search.c` | substring search |
-| `src/history.c` | search history file: load, save (the only code that writes a file) |
-| `src/input.c`, `src/term.c` | key decoder; raw mode, signals, resize |
-| `src/nav.c` | viewer state and key handling |
-| `src/render.c` | frames: header, gutters, rows, bottom bar, file list, help |
+| `src/model.c` | one file as screen rows; line numbers; change pairing; side-by-side and wrapped layouts |
+| `src/worddiff.c` | changed words between two lines, and across a whole change block |
+| `src/input.c`, `src/term.c` | key and mouse decoder; raw mode, mouse reporting, signals, resize |
+| `src/nav.c` | viewer state, key and mouse handling, selection |
+| `src/render.c` | frames: header, gutters, rows, side-by-side panels, selection, bottom bar, file list, help |
 | `src/main.c` | options and the main loop |
+
+### Side by side, wrapping and selecting text
+
+`s` shows the old text on the left and the new text on the right, with both
+line numbers in the middle and an empty column at each edge. Removed and added
+lines of a change are lined up: similar ones face each other (blue, changed
+words brighter), the rest face an empty space (red on the left, green on the
+right). Scrolling, hunk jumps and search work the same in both views.
+
+`w` wraps long lines (and `h` `l` stop panning). It works in both views.
+
+With the mouse on, the wheel scrolls and dragging selects text. A selection
+stays in the panel where the drag began and does not includes line numbers, so
+copying from the right side gives only the text. Releasing the button
+copies the selection to the clipboard. any key clears it. Tabs are copied as
+spaces and selections over 60 KB are not copied.
+
+Copying uses the terminal's clipboard escape sequence (OSC 52), so it needs a
+terminal that supports it (iTerm2, kitty, WezTerm, Alacritty; not macOS
+Terminal.app). In tmux add `set -g set-clipboard on`. If copying does nothing,
+press `m` (or start with `--no-mouse`) and select with the terminal as usual;
+while the mouse is on, hold Option (iTerm2) or Shift (most others) to do that.
+No file is written: the text goes to the terminal only.
+
+

@@ -7,6 +7,27 @@
 #include "model.h"
 #include "util.h"
 
+ /* Text the mouse has selected in one panel (0 = left or the only one, 1 =
+  * right). Positions are a screen row of the layout (a view row) and a text
+  * column; the anchor is where the drag began, the cursor where it is now. */
+typedef struct {
+    bool active;
+    int panel;
+    size_t av, ac; /* anchor: view row, text column */
+    size_t cv, cc; /* cursor */
+} Selection;
+
+/* Where the text panels sit on a screen `cols` wide. */
+typedef struct {
+    size_t x, w; /* first column (0-based) and width */
+} Panel;
+
+typedef struct {
+    size_t n;        /* number of panels: 0 when the screen is too narrow for text */
+    Panel p[2];
+    size_t gx, gw;   /* the line numbers */
+} Layout;
+
 typedef struct {
     const Model *model;
     size_t file_idx;   /* 0-based index of the file shown */
@@ -29,7 +50,22 @@ typedef struct {
     const char *input;
     size_t input_len;
     const char *status; /* message for the bottom bar (may be NULL or "") */
+    const Selection *sel; /* mouse selection to highlight (may be NULL) */
 } RenderView;
+
+void render_layout(const Model *m, bool split, int cols, Layout *out);
+
+/* Text columns of one panel: the width lines are wrapped at. */
+size_t render_wrap_cols(const Model *m, bool split, int cols);
+
+/* The text under screen column x (1-based) in view row `view`: panel (or the
+ * one given, clamping x into it, when panel_hint >= 0) and text column.
+ * Returns false when there is no text there. */
+bool render_hit(const Model *m, int cols, size_t left, size_t view, int x, int panel_hint,
+                int *panel, size_t *col);
+
+/* The selected text as plain UTF-8, lines joined with newlines. */
+void render_selection_text(const Model *m, const Selection *s, Buf *out);
 
 /* Rows available for diff content (the screen minus header and bottom bar). */
 size_t render_body_rows(int rows);

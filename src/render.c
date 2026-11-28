@@ -13,7 +13,8 @@ typedef struct {
     const char *header, *bar, *hunk, *wave, *note;
     const char *ctx_gutter, *add_gutter, *del_gutter;
     const char *ctx_text, *add_text, *del_text;
-    const char *add_word, *del_word; /* changed words inside a row */
+    const char *mod_gutter, *mod_text; /* rows changed in place (side by side) */
+    const char *add_word, *del_word, *mod_word; /* changed words inside a row */
     const char *match;               /* search matches */
     const char *sel;                 /* selected entry in the file list */
 } Theme;
@@ -31,8 +32,11 @@ static const Theme THEME_TRUE = {
     .ctx_text = "\x1b[0m",
     .add_text = "\x1b[0;38;2;220;220;220;48;2;36;68;46m",
     .del_text = "\x1b[0;38;2;220;220;220;48;2;82;38;42m",
+    .mod_gutter = "\x1b[0;38;2;125;150;205;48;2;38;58;92m",
+    .mod_text = "\x1b[0;38;2;220;220;220;48;2;38;58;92m",
     .add_word = "\x1b[0;1;38;2;240;240;240;48;2;34;112;64m",
     .del_word = "\x1b[0;1;38;2;240;240;240;48;2;140;48;56m",
+    .mod_word = "\x1b[0;1;38;2;240;240;240;48;2;56;98;160m",
     .match = "\x1b[0;30;48;2;214;178;62m",
     .sel = "\x1b[0;1;38;2;240;240;240;48;2;70;90;130m",
 };
@@ -50,8 +54,11 @@ static const Theme THEME_256 = {
     .ctx_text = "\x1b[0m",
     .add_text = "\x1b[0;38;5;252;48;5;22m",
     .del_text = "\x1b[0;38;5;252;48;5;52m",
+    .mod_gutter = "\x1b[0;38;5;110;48;5;17m",
+    .mod_text = "\x1b[0;38;5;252;48;5;17m",
     .add_word = "\x1b[0;1;38;5;255;48;5;28m",
     .del_word = "\x1b[0;1;38;5;255;48;5;88m",
+    .mod_word = "\x1b[0;1;38;5;255;48;5;25m",
     .match = "\x1b[0;38;5;16;48;5;178m",
     .sel = "\x1b[0;1;38;5;255;48;5;24m",
 };
@@ -70,8 +77,11 @@ static const Theme THEME_MONO = {
     .ctx_text = "\x1b[0m",
     .add_text = "\x1b[0m",
     .del_text = "\x1b[0m",
+    .mod_gutter = "\x1b[0;2m",
+    .mod_text = "\x1b[0m",
     .add_word = "\x1b[0;7m",
     .del_word = "\x1b[0;7m",
+    .mod_word = "\x1b[0;7m",
     .match = "\x1b[0;1;7m",
     .sel = "\x1b[0;7m",
 };
@@ -82,17 +92,51 @@ size_t render_body_rows(int rows) {
 
 size_t render_max_top(const Model *m, int rows) {
     size_t h = render_body_rows(rows);
-    return m->rows.len > h ? m->rows.len - h : 0;
+    size_t total = model_view_len(m);
+    return total > h ? total - h : 0;
 }
 
 size_t render_gutter_width(const Model *m) {
     return m->old_w + m->new_w + 3;
 }
 
-size_t render_max_left(const Model *m, int cols) {
+void render_layout(const Model *m, bool split, int cols, Layout *out) {
+    memset(out, 0, sizeof *out);
     size_t gw = render_gutter_width(m);
-    if (cols <= 0 || (size_t)cols <= gw) return 0;
-    size_t text_cols = (size_t)cols - gw;
+    size_t c = cols > 0 ? (size_t)cols : 0;
+    out->gw = gw;
+    if (!split) {
+        if (c > gw) {
+            out->n = 1;
+            out->p[0].x = gw;
+            out->p[0].w = c - gw;
+        }
+        return;
+    }
+    /* an empty column at each edge */
+    if (c < 2 || c - 2 < gw + 2) return;
+    size_t inner = c - 2;
+    size_t lw = (inner - gw) / 2, rw = inner - gw - lw;
+    out->n = 2;
+    out->p[0].x = 1;
+    out->p[0].w = lw;
+    out->gx = 1 + lw;
+    out->p[1].x = 1 + lw + gw;
+    out->p[1].w = rw;
+}
+
+size_t render_wrap_cols(const Model *m, bool split, int cols) {
+    Layout L;
+    render_layout(m, split, cols, &L);
+    return L.n ? L.p[0].w : 0;
+}
+
+size_t render_max_left(const Model *m, int cols) {
+    if (m->wrap) return 0; /* wrapped lines never need panning */
+    Layout L;
+    render_layout(m, m->split, cols, &L);
+    if (L.n == 0) return 0;
+    size_t text_cols = L.p[0].w;
     return m->max_cols > text_cols ? m->max_cols - text_cols : 0;
 }
 
@@ -149,7 +193,7 @@ static void draw_header(Buf *o, const Theme *t, const RenderView *v, size_t cols
 }
 
 static void draw_bar(Buf *o, const Theme *t, const RenderView *v, size_t cols) {
-    size_t total = v->model->rows.len;
+    size_t total = model_view_len(v->model);
     size_t h = render_body_rows(v->rows);
     size_t bottom;
     if (!checked_add(v->top, h, &bottom) || bottom > total) bottom = total;
@@ -338,10 +382,109 @@ static void draw_text_row(Buf *o, const Theme *t, const RenderView *v, const Row
     buf_puts(o, t->reset);
 }
 
-static void draw_diff_row(Buf *o, const Theme *t, const RenderView *v, const Row *r, size_t idx, 
-                          size_t cols, BlockCache *bc) {
+/* The order of the two ends of a selection. */
+static void sel_order(const Selection *s, size_t *v0, size_t *c0, size_t *v1, size_t *c1) {
+    if (s->av < s->cv || (s->av == s->cv && s->ac <= s->cc)) {
+        *v0 = s->av; *c0 = s->ac; *v1 = s->cv; *c1 = s->cc;
+    } else {
+        *v0 = s->cv; *c0 = s->cc; *v1 = s->av; *c1 = s->ac;
+    }
+}
+
+/* The selected part of view row vi in panel pi, as columns [*sa, *sb) of a
+ * window cw wide that starts at text column wl. False when none of it is. */
+static bool sel_in_row(const Selection *s, size_t vi, int pi, size_t wl, size_t cw, size_t *sa,
+                       size_t *sb) {
+    if (!s || !s->active || s->panel != pi) return false;
+    size_t v0, c0, v1, c1;
+    sel_order(s, &v0, &c0, &v1, &c1);
+    if (vi < v0 || vi > v1) return false;
+    size_t lo = vi == v0 ? c0 : 0;
+    size_t a = lo > wl ? lo - wl : 0;
+    size_t b = cw;
+    if (vi == v1) b = c1 + 1 > wl ? c1 + 1 - wl : 0;
+    if (b > cw) b = cw;
+    if (a >= b) return false;
+    *sa = a;
+    *sb = b;
+    return true;
+}
+
+/* Window columns [a, b) of a row, plain or with its marked words. */
+static void draw_segment(Buf *o, const Row *r, const Vec *spans, bool marked, const char *text_style,
+                         const char *word_style, size_t wl, size_t a, size_t b) {
+    if (a >= b) return;
+    size_t shown;
+    if (marked) {
+        shown = draw_words(o, r, spans, text_style, word_style, wl + a, b - a);
+    } else {
+        buf_puts(o, text_style);
+        shown = text_window(o, r->text, r->len, wl + a, b - a);
+    }
+    buf_puts(o, text_style);
+    pad(o, b - a - shown);
+}
+
+/* The text of a row in a window cw columns wide that starts at text column
+ * wl: search matches and changed words marked, the selected part [sa, sb)
+ * (when `selected`) in the selection style. Exactly cw columns are written. */
+static void draw_cells(Buf *o, const Theme *t, const RenderView *v, const Row *r, size_t idx,
+                       const char *text_style, const char *gutter_style, const char *word_style,
+                       size_t wl, size_t cw, bool selected, size_t sa, size_t sb, BlockCache *bc) {
+    Vec spans;
+    vec_init(&spans, sizeof(Span));
+    bool marked = false;
+    if (search_marks(v, r, &spans)) {
+        marked = true;
+        word_style = t->match;
+    } else if (word_spans(v->model, idx, bc, &spans)) {
+        marked = true;
+    }
+    if (!selected) {
+        size_t shown;
+        if (marked) {
+            shown = draw_words(o, r, &spans, text_style, word_style, wl, cw);
+        } else {
+            buf_puts(o, text_style);
+            shown = text_window(o, r->text, r->len, wl, cw);
+        }
+        if (shown < cw) buf_puts(o, text_style);
+        if (r->no_eol && shown < cw) {
+            buf_puts(o, gutter_style);
+            shown += text_window(o, "  [no newline]", 14, 0, cw - shown);
+        }
+        pad(o, cw - shown);
+    } else {
+        draw_segment(o, r, &spans, marked, text_style, word_style, wl, 0, sa);
+        buf_puts(o, t->sel);
+        size_t shown = text_window(o, r->text, r->len, wl + sa, sb - sa);
+        pad(o, sb - sa - shown);
+        draw_segment(o, r, &spans, marked, text_style, word_style, wl, sb, cw);
+    }
+    vec_free(&spans);
+}
+
+/* The two line numbers (blank on a wrapped continuation) as drawn between or before the text. */
+static size_t gutter_text(char *g, size_t cap, const Model *m, const Row *old_r, const Row *new_r,
+                          char sign, bool numbers) {
+    size_t pos = 0;
+    int k;
+    g[pos++] = sign;
+    if (numbers && old_r && old_r->old_no) k = snprintf(g + pos, cap - pos, "%*zu", (int)m->old_w, old_r->old_no);
+    else k = snprintf(g + pos, cap - pos, "%*s", (int)m->old_w, "");
+    if (k > 0) pos += (size_t)k;
+    g[pos++] = ' ';
+    if (numbers && new_r && new_r->new_no) k = snprintf(g + pos, cap - pos, "%*zu", (int)m->new_w, new_r->new_no);
+    else k = snprintf(g + pos, cap - pos, "%*s", (int)m->new_w, "");
+    if (k > 0) pos += (size_t)k;
+    g[pos++] = ' ';
+    g[pos] = '\0';
+    return pos;
+}
+
+static void draw_diff_row(Buf *o, const Theme *t, const RenderView *v, const Row *r, size_t idx,
+                          size_t vi, size_t part, size_t cols, BlockCache *bc) {
     const Model *m = v->model;
-    size_t left = v->left;
     const char *gutter_style = t->ctx_gutter;
     const char *text_style = t->ctx_text;
     if (r->kind == ROW_ADD) {
@@ -353,45 +496,94 @@ static void draw_diff_row(Buf *o, const Theme *t, const RenderView *v, const Row
     }
 
     char g[96];
-    size_t pos = 0;
-    int k;
     /* without colors a sign marks added and removed rows */
-    g[pos++] = (char)(v->mono ? (r->kind == ROW_ADD ? '+' : r->kind == ROW_DEL ? '-' : ' ') : ' ');
-    if (r->old_no) k = snprintf(g + pos, sizeof g - pos, "%*zu", (int)m->old_w, r->old_no);
-    else k = snprintf(g + pos, sizeof g - pos, "%*s", (int)m->old_w, "");
-    if (k > 0) pos += (size_t)k;
-    g[pos++] = ' ';
-    if (r->new_no) k = snprintf(g + pos, sizeof g - pos, "%*zu", (int)m->new_w, r->new_no);
-    else k = snprintf(g + pos, sizeof g - pos, "%*s", (int)m->new_w, "");
-    if (k > 0) pos += (size_t)k;
-    g[pos++] = ' ';
-    g[pos] = '\0';
+    char sign = v->mono && part == 0 ? (r->kind == ROW_ADD ? '+' : r->kind == ROW_DEL ? '-' : ' ') : ' ';
+    gutter_text(g, sizeof g, m, r, r, sign, part == 0);
 
     buf_puts(o, gutter_style);
     size_t used = put_ascii(o, g, cols);
     if (used < cols) {
         size_t cw = cols - used;
-        size_t shown;
-        Vec spans;
-        vec_init(&spans, sizeof(Span));
-        if (search_marks(v, r, &spans)) {
-            shown = draw_words(o, r, &spans, text_style, t->match, left, cw);
-        } else if (word_spans(m, idx, bc, &spans)) {
-            shown = draw_words(o, r, &spans, text_style,
-                               r->kind == ROW_ADD ? t->add_word : t->del_word, left, cw);
-        } else {
-            buf_puts(o, text_style);
-            shown = text_window(o, r->text, r->len, left, cw);
-        }
-        vec_free(&spans);
-        if (shown < cw) buf_puts(o, text_style);
-        if (r->no_eol && shown < cw) {
-            buf_puts(o, gutter_style);
-            shown += text_window(o, "  [no newline]", 14, 0, cw - shown);
-        }
-        pad(o, cw - shown);
+        size_t wl = m->wrap ? part * m->wrap : v->left;
+        size_t sa = 0, sb = 0;
+        bool selected = sel_in_row(v->sel, vi, 0, wl, cw, &sa, &sb);
+        draw_cells(o, t, v, r, idx, text_style, gutter_style, r->kind == ROW_ADD ? t->add_word : t->del_word,
+                   wl, cw, selected, sa, sb, bc);
     }
     buf_puts(o, t->reset);
+}
+
+/* One side of a side-by-side row, pw columns wide (idx == SIZE_MAX: empty). */
+static void draw_panel(Buf *o, const Theme *t, const RenderView *v, size_t idx, int pi, size_t vi,
+                       size_t part, const char *text_style, const char *gutter_style,
+                       const char *word_style, size_t pw, BlockCache *bc) {
+    if (pw == 0) return;
+    if (idx == SIZE_MAX) {
+        buf_puts(o, t->ctx_text);
+        pad(o, pw);
+        return;
+    }
+    const Row *r = vec_at(&v->model->rows, idx);
+    size_t win = pw, wl = v->left;
+    if (v->model->wrap) { /* a window of the wrap width, not wider */
+        wl = part * v->model->wrap;
+        if (win > v->model->wrap) win = v->model->wrap;
+    }
+    size_t sa = 0, sb = 0;
+    bool selected = sel_in_row(v->sel, vi, pi, wl, win, &sa, &sb);
+    draw_cells(o, t, v, r, idx, text_style, gutter_style, word_style, wl, win, selected, sa, sb, bc);
+    if (win < pw) {
+        buf_puts(o, t->ctx_text);
+        pad(o, pw - win);
+    }
+}
+
+/* A side-by-side row: an empty column, old text, the two line numbers, new
+ * text, an empty column. Removed rows are on the left, added rows on the
+ * right, rows changed in place (a removed and an added row facing each
+ * other) in blue. */
+static void draw_split_row(Buf *o, const Theme *t, const RenderView *v, const ViewRow *vr, size_t vi,
+                           size_t cols, BlockCache *bc) {
+    const Model *m = v->model;
+    const Row *rl = vr->l == SIZE_MAX ? NULL : vec_at(&m->rows, vr->l);
+    const Row *rr = vr->r == SIZE_MAX ? NULL : vec_at(&m->rows, vr->r);
+    const char *gutter_style = t->ctx_gutter, *text_l = t->ctx_text, *text_r = t->ctx_text;
+    const char *word_l = t->del_word, *word_r = t->add_word;
+    char sign = ' ';
+    if (rl && rr && vr->l != vr->r) { /* changed in place */
+        gutter_style = t->mod_gutter;
+        text_l = text_r = t->mod_text;
+        word_l = word_r = t->mod_word;
+        sign = '~';
+    } else if (rl && !rr) {
+        gutter_style = t->del_gutter;
+        text_l = t->del_text;
+        sign = '-';
+    } else if (rr && !rl) {
+        gutter_style = t->add_gutter;
+        text_r = t->add_text;
+        sign = '+';
+    }
+
+    char g[96];
+    size_t gw = gutter_text(g, sizeof g, m, rl, rr, v->mono && vr->part == 0 ? sign : ' ', vr->part == 0);
+    Layout L;
+    render_layout(m, true, (int)cols, &L);
+    if (L.n < 2) { /* too narrow for two panels: only the numbers */
+        buf_puts(o, gutter_style);
+        size_t used = put_ascii(o, g, cols);
+        pad(o, cols - used);
+        buf_puts(o, t->reset);
+        return;
+    }
+    buf_puts(o, t->reset);
+    buf_putc(o, ' ');
+    draw_panel(o, t, v, vr->l, 0, vi, vr->part, text_l, gutter_style, word_l, L.p[0].w, bc);
+    buf_puts(o, gutter_style);
+    buf_append(o, g, gw);
+    draw_panel(o, t, v, vr->r, 1, vi, vr->part, text_r, gutter_style, word_r, L.p[1].w, bc);
+    buf_puts(o, t->reset);
+    buf_putc(o, ' ');
 }
 
 static const char *const HELP[] = {
@@ -414,6 +606,9 @@ static const char *const HELP[] = {
     "   Up / Down (in search)   earlier searches",
     "",
     " Other",
+    "   s                       side-by-side view on / off",
+    "   w                       wrap long lines on / off",
+    "   m                       mouse on / off (drag selects and copies text)",
     "   ?                       this help",
     "   q                       quit",
 };
@@ -461,11 +656,18 @@ void render_frame(Buf *out, const RenderView *v) {
             else buf_puts(out, "\x1b[0m\x1b[2K");
             continue;
         }
-        if (checked_add(v->top, i, &idx) && idx < v->model->rows.len) {
+        if (checked_add(v->top, i, &idx) && idx < model_view_len(v->model)) {
+            size_t vi = idx;
+            const ViewRow *vr = NULL;
+            if (v->model->view_on) {
+                vr = vec_at(&v->model->view, vi);
+                idx = vr->l != SIZE_MAX ? vr->l : vr->r;
+            }
             const Row *r = vec_at(&v->model->rows, idx);
             if (r->kind == ROW_WAVE) draw_wave_row(out, t, cols);
             else if (r->kind == ROW_HUNK || r->kind == ROW_NOTE) draw_text_row(out, t, v, r, cols);
-            else draw_diff_row(out, t, v, r, idx, cols, &bc);
+            else if (vr && v->model->split) draw_split_row(out, t, v, vr, vi, cols, &bc);
+            else draw_diff_row(out, t, v, r, idx, vi, vr ? vr->part : 0, cols, &bc);
         } else {
             buf_puts(out, "\x1b[0m\x1b[2K");
         }
@@ -476,4 +678,71 @@ void render_frame(Buf *out, const RenderView *v) {
         draw_bar(out, t, v, cols);
     }
     vec_free(&bc.spans);
+}
+
+
+bool render_hit(const Model *m, int cols, size_t left, size_t view, int x, int panel_hint,
+                int *panel, size_t *col) {
+    if (view >= model_view_len(m) || x < 1) return false;
+    Layout L;
+    render_layout(m, m->split, cols, &L);
+    size_t cx = (size_t)(x - 1);
+    int pi = -1;
+    if (panel_hint >= 0) {
+        if ((size_t)panel_hint < L.n) pi = panel_hint;
+    } else {
+        for (size_t i = 0; i < L.n; i++)
+            if (cx >= L.p[i].x && cx < L.p[i].x + L.p[i].w) pi = (int)i;
+    }
+    if (pi < 0) return false;
+
+    size_t idx, part = 0;
+    if (m->view_on) {
+        const ViewRow *vr = vec_at(&m->view, view);
+        idx = pi == 0 ? vr->l : vr->r;
+        part = vr->part;
+    } else {
+        idx = view;
+    }
+    if (idx == SIZE_MAX) return false;
+    const Row *r = vec_at(&m->rows, idx);
+    if (r->kind != ROW_CONTEXT && r->kind != ROW_ADD && r->kind != ROW_DEL) return false;
+
+    const Panel *p = &L.p[pi];
+    size_t win = m->wrap && p->w > m->wrap ? m->wrap : p->w;
+    size_t off = cx < p->x ? 0 : cx - p->x;
+    if (off >= win) off = win - 1;
+    *panel = pi;
+    *col = (m->wrap ? part * m->wrap : left) + off;
+    return true;
+}
+
+void render_selection_text(const Model *m, const Selection *s, Buf *out) {
+    if (!s->active) return;
+    size_t v0, c0, v1, c1;
+    sel_order(s, &v0, &c0, &v1, &c1);
+    size_t last = SIZE_MAX;
+    for (size_t vi = v0; vi <= v1 && vi < model_view_len(m); vi++) {
+        size_t idx, part = 0;
+        if (m->view_on) {
+            const ViewRow *vr = vec_at(&m->view, vi);
+            idx = s->panel == 0 ? vr->l : vr->r;
+            part = vr->part;
+        } else {
+            idx = vi;
+        }
+        if (idx == SIZE_MAX) continue;
+        const Row *r = vec_at(&m->rows, idx);
+        if (r->kind != ROW_CONTEXT && r->kind != ROW_ADD && r->kind != ROW_DEL) continue;
+
+        size_t width = text_width(r->text, r->len);
+        size_t ws = m->wrap ? part * m->wrap : 0;
+        size_t lo = vi == v0 && c0 > ws ? c0 : ws;
+        size_t hi = vi == v1 ? c1 + 1 : width;
+        if (m->wrap && hi > ws + m->wrap) hi = ws + m->wrap;
+        if (hi > width) hi = width;
+        if (out->len > 0 && !(part > 0 && idx == last)) buf_putc(out, '\n');
+        last = idx;
+        if (lo < hi) text_window(out, r->text, r->len, lo, hi - lo);
+    }
 }

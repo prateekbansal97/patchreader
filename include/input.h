@@ -23,12 +23,16 @@ typedef enum {
     KEY_BACKSPACE,
     KEY_ESC,
     KEY_RESIZE, /* the terminal changed size */
-    KEY_EOF     /* the terminal went away */
+    KEY_EOF,    /* the terminal went away */
+    KEY_MOUSE   /* a mouse event: kind in Key.ch (MOUSE_*), cell in Key.x / Key.y (1-based) */
 } KeyType;
+
+enum { MOUSE_PRESS, MOUSE_DRAG, MOUSE_RELEASE, MOUSE_WHEEL_UP, MOUSE_WHEEL_DOWN };
 
 typedef struct {
     KeyType type;
     uint32_t ch;
+    int x, y;
 } Key;
 
 /* Decodes one key from the front of in[0..n).

@@ -88,6 +88,30 @@ static void run(const char *name, const Buf *src, double far_left_limit) {
         gate("render at far right", now() - t, far_left_limit);
     }
 
+    /* side by side and wrapped lines: laying them out and drawing them */
+    t = now();
+    model_set_layout(&m, true, 0);
+    gate("split layout", now() - t, 4.0);
+    v.left = 0;
+    worst = 0;
+    for (size_t i = 0; i < 20; i++) {
+        v.top = (model_view_len(&m) / 20) * i;
+        buf_clear(&f);
+        t = now();
+        render_frame(&f, &v);
+        double d = now() - t;
+        if (d > worst) worst = d;
+    }
+    gate("split frame (worst of 20)", worst, 0.5);
+    t = now();
+    model_set_layout(&m, true, render_wrap_cols(&m, true, 200));
+    gate("split + wrapped layout", now() - t, 4.0);
+    t = now();
+    model_set_layout(&m, false, render_wrap_cols(&m, false, 200));
+    gate("wrapped layout", now() - t, 2.0);
+    model_set_layout(&m, false, 0);
+    v.top = 0;
+
     Nav nav;
     nav_init(&nav, p.files.len);
     t = now();
@@ -206,6 +230,36 @@ int main(void) {
         buf_puts(&b, "X\n");
     }
     run("long paired lines", &b, 0.5);
+
+    /* many changed blocks of 15 removed and 15 added lines, about half of them alike: lining the
+     * rows up side by side compares every removed line with every added one */
+    buf_clear(&b);
+    buf_puts(&b, "--- a/f.c\n+++ b/f.c\n");
+    {
+        static const char *const W[] = {"alpha", "beta", "gamma", "delta", "size_t", "count", "total",
+                                        "next", "prev", "first", "last", "index", "value", "rows", "len"};
+        uint32_t seed = 12345u;
+        for (int h = 0; h < 1500; h++) {
+            snprintf(s, sizeof s, "@@ -%d,15 +%d,15 @@\n", h * 40 + 1, h * 40 + 1);
+            buf_puts(&b, s);
+            for (int side = 0; side < 2; side++) {
+                for (int l = 0; l < 15; l++) {
+                    buf_putc(&b, side ? '+' : '-');
+                    buf_puts(&b, "    ");
+                    int words = 4 + (int)((seed >> 5) % 10);
+                    for (int w = 0; w < words; w++) {
+                        seed = seed * 1664525u + 1013904223u;
+                        /* the added side repeats the removed side's words for a share of the lines */
+                        uint32_t pick = (side && l % 5 < 2) ? (uint32_t)(h + l + w) : seed >> 8;
+                        buf_puts(&b, W[pick % 15]);
+                        buf_putc(&b, ' ');
+                    }
+                    buf_puts(&b, ";\n");
+                }
+            }
+        }
+    }
+    run("dense changed blocks", &b, 0.5);
 
     /* a 24 MB single line on each side */
     buf_clear(&b);

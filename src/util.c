@@ -247,3 +247,17 @@ ReadStatus read_path(const char *path, Buf *out, size_t max) {
     return rs;
 }
 
+
+void buf_base64(Buf *b, const void *src, size_t n) {
+    static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const unsigned char *p = src;
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned v = (unsigned)p[i] << 16;
+        if (i + 1 < n) v |= (unsigned)p[i + 1] << 8;
+        if (i + 2 < n) v |= p[i + 2];
+        buf_putc(b, A[(v >> 18) & 63u]);
+        buf_putc(b, A[(v >> 12) & 63u]);
+        buf_putc(b, i + 1 < n ? A[(v >> 6) & 63u] : '=');
+        buf_putc(b, i + 2 < n ? A[v & 63u] : '=');
+    }
+}

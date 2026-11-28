@@ -74,13 +74,16 @@ static Key random_key(void) {
     static const KeyType types[] = {KEY_CHAR, KEY_CHAR, KEY_CHAR, KEY_CHAR, KEY_CTRL, KEY_UP,
                                     KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_PGUP, KEY_PGDN, KEY_HOME,
                                     KEY_END, KEY_DEL, KEY_TAB, KEY_BTAB, KEY_ENTER, KEY_BACKSPACE,
-                                    KEY_ESC, KEY_RESIZE, KEY_NONE};
-    static const char chars[] = "jkhlgGbn ]['{}JK0$f?/xeaz" "FFnN\x01";
+                                    KEY_ESC, KEY_RESIZE, KEY_NONE, KEY_MOUSE, KEY_MOUSE, KEY_MOUSE, KEY_MOUSE};
+    static const char chars[] = "jkhlgGbnssww ]['{}JK0$f?/xeaz" "FFnN\x01";
     Key k;
+    k.x = (int)(rnd() % 140);
+    k.y = (int)(rnd() % 45);
     k.type = types[rnd() % (sizeof types / sizeof types[0])];
     k.ch = (uint32_t)(unsigned char)chars[rnd() % (sizeof chars - 1)];
     if (rnd() % 20 == 0) k.ch = rnd() % 0x110000u; /* any code point, valid or not */
     if (k.type == KEY_CTRL) k.ch = 'a' + rnd() % 26;
+    if (k.type == KEY_MOUSE) k.ch = rnd() % 5;
     return k;
 }
 
@@ -98,6 +101,12 @@ static void exercise(const Patch *p) {
     buf_init(&frame);
     for (int step = 0; step < 80; step++) {
         int rows = (int)(1 + rnd() % 40), cols = (int)(1 + rnd() % 120);
+        size_t wrap_cols = nav.wrap ? render_wrap_cols(&m, nav.split, cols) : 0;
+        if (nav.split != m.split || wrap_cols != m.wrap) {
+            size_t row = model_row_of_view(&m, nav.top);
+            model_set_layout(&m, nav.split, wrap_cols);
+            nav.top = model_view_of_row(&m, row);
+        }
         nav_clamp(&nav, &m, rows, cols);
 
         RenderView v;
@@ -122,6 +131,7 @@ static void exercise(const Patch *p) {
         v.query = nav.query;
         v.query_len = nav.query_len;
         v.status = nav.status;
+        v.sel = &nav.sel;
 
         buf_clear(&frame);
         render_frame(&frame, &v);
@@ -140,6 +150,9 @@ static void exercise(const Patch *p) {
         if (nav_key(&nav, k, &m, rows, cols)) {
             model_free(&m);
             model_build(&m, p, vec_at(&p->files, nav.file));
+            model_set_layout(&m, nav.split, nav.wrap ? render_wrap_cols(&m, nav.split, cols) : 0);
+            if (nav.top_is_row) nav.top = model_view_of_row(&m, nav.top);
+            nav.top_is_row = false;
         }
         if (nav.input_len >= sizeof nav.input || nav.input[nav.input_len] != '\0')
             fail("search prompt not terminated");
@@ -148,6 +161,13 @@ static void exercise(const Patch *p) {
         if (hist.count > HISTORY_MAX) fail("search history over its limit");
         if (nav.mode == NAV_SEARCH && nav.hist_pos != SIZE_MAX && nav.hist_pos >= hist.count)
             fail("history position out of range");
+        if (nav.copy) { /* what main does: build the copied text */
+            Buf text;
+            buf_init(&text);
+            render_selection_text(&m, &nav.sel, &text);
+            buf_free(&text);
+            nav.copy = false;
+        }
         nav.hist_dirty = false;
     }
     buf_free(&frame);

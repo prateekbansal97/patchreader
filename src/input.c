@@ -12,6 +12,44 @@ static size_t set(Key *out, KeyType t, size_t used) {
     return used;
 }
 
+/* ESC [ < button ; column ; row M|m  (SGR mouse reporting) */
+static size_t parse_mouse(const unsigned char *in, size_t n, Key *out) {
+    unsigned v[3] = {0, 0, 0};
+    size_t i = 3;
+    int k = 0;
+    for (;;) {
+        if (i >= n) return 0;
+        unsigned char c = in[i];
+        if (c >= '0' && c <= '9') {
+            if (v[k] < 100000) v[k] = v[k] * 10 + (unsigned)(c - '0');
+            i++;
+        } else if (c == ';' && k < 2) {
+            k++;
+            i++;
+        } else if ((c == 'M' || c == 'm') && k == 2) {
+            i++;
+            break;
+        } else {
+            return set(out, KEY_NONE, i + 1);
+        }
+        if (i > MAX_CSI_LEN) return set(out, KEY_NONE, i);
+    }
+    bool release = in[i - 1] == 'm';
+    unsigned b = v[0];
+    out->x = (int)v[1];
+    out->y = (int)v[2];
+    if (b & 64u) { /* wheel */
+        if ((b & 3u) == 0) out->ch = MOUSE_WHEEL_UP;
+        else if ((b & 3u) == 1) out->ch = MOUSE_WHEEL_DOWN;
+        else return set(out, KEY_NONE, i);
+    } else if ((b & 3u) == 0) { /* left button */
+        out->ch = release ? MOUSE_RELEASE : (b & 32u) ? MOUSE_DRAG : MOUSE_PRESS;
+    } else {
+        return set(out, KEY_NONE, i);
+    }
+    return set(out, KEY_MOUSE, i);
+}
+
 /* ESC [ params intermediates final  |  ESC O final  |  ESC (alone or Alt-x) */
 static size_t parse_escape(const unsigned char *in, size_t n, Key *out) {
     if (n < 2) return 0;
@@ -30,7 +68,8 @@ static size_t parse_escape(const unsigned char *in, size_t n, Key *out) {
     }
 
     if (in[1] != '[') return set(out, KEY_ESC, 1); /* Alt-x: report the ESC, x follows */
-
+    if (n >= 3 && in[2] == '<') return parse_mouse(in, n, out);
+ 
     size_t i = 2;
     unsigned first = 0;
     bool in_first = true;
@@ -89,6 +128,7 @@ static size_t utf8_expected(unsigned char lead) {
 size_t key_parse(const unsigned char *in, size_t n, Key *out) {
     out->type = KEY_NONE;
     out->ch = 0;
+    out->x = out->y = 0;
     if (n == 0) return 0;
 
     unsigned char c = in[0];
@@ -134,6 +174,7 @@ void key_describe(Key k, char *out, size_t n) {
     case KEY_ESC: name = "Esc"; break;
     case KEY_RESIZE: name = "resize"; break;
     case KEY_EOF: name = "EOF"; break;
+    case KEY_MOUSE: name = "mouse"; break;
     case KEY_NONE: name = "unknown"; break;
     case KEY_CHAR:
         if (k.ch >= 0x20 && k.ch < 0x7F) snprintf(out, n, "'%c'", (char)k.ch);

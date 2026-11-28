@@ -519,6 +519,105 @@ check("help lists F", s.wait_for(b"search all files") and b"search the current f
 s.send(b"x")
 check("help: q exits cleanly", quit_ok(s))
 
+# ---- side-by-side, wrapped lines and the mouse ----
+import base64, re
+
+_sp = tempfile.NamedTemporaryFile("w", suffix=".patch", delete=False)
+_sp.write("diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,5 @@\n keep\n-old line here\n+new line here\n+brand new first\n+brand new second\n tail\n")
+_sp.write("diff --git a/w.txt b/w.txt\n--- a/w.txt\n+++ b/w.txt\n@@ -0,0 +1 @@\n+" + "".join(chr(97 + i % 26) for i in range(150)) + "\n")
+_sp.close()
+SPLIT = _sp.name
+MOUSE_ON = b"\x1b[?1002h\x1b[?1006h"
+MOUSE_OFF = b"\x1b[?1006l\x1b[?1002l"
+
+def plain_rows(out):
+    """The rows of the last full frame with the escape sequences removed."""
+    i = out.rfind(b"\x1b[1;1H")
+    parts = re.split(rb"\x1b\[(\d+);1H", out[i:])
+    rows = {}
+    for k in range(1, len(parts) - 1, 2):
+        rows[int(parts[k])] = re.sub(rb"\x1b\[[0-9;]*[mK]", b"", parts[k + 1]).decode("utf8", "replace")
+    return rows
+
+def clipboard(out):
+    return [base64.b64decode(m) for m in re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x07", out)]
+
+def mouse(s, ev, x, y, release=False):
+    s.send(("\x1b[<%d;%d;%d%s" % (ev, x, y, "m" if release else "M")).encode())
+    s.pump(0.15)
+
+s = Session([BIN, SPLIT], rows=24, cols=100)
+s.wait_for(b"1/2 files")
+check("the mouse is switched on at the start", MOUSE_ON in s.out, repr(s.out[:100]))
+s.mark(); s.send(b"s")
+check("s switches to side by side", s.wait_for(b"Side-by-side on"), repr(s.out[-100:]))
+rows = plain_rows(s.out)
+check("side by side: an empty column at each edge", rows.get(4, "")[:1] == " " and len(rows.get(4, "")) == 100 and rows[4].endswith(" "), repr(rows.get(4)))
+check("side by side: old text left, new text right", "old line here" in rows.get(5, "") and rows[5].index("old line here") < rows[5].index("new line here"), repr(rows.get(5)))
+check("side by side: an added row has an empty left side", rows.get(6, "")[1:30].strip() == "" and "brand new first" in rows[6], repr(rows.get(6)))
+check("side by side: the line numbers are in the middle", " 1 1 " in rows.get(4, "") and " 2 2 " in rows.get(5, ""), repr(rows.get(4)))
+check("side by side: a changed row is blue", b"48;2;38;58;92" in s.out)
+
+# a drag in the right panel copies only the right text, without line numbers
+s.mark()
+mouse(s, 0, 56, 5)
+mouse(s, 32, 62, 7)
+mouse(s, 0, 62, 7, release=True)
+s.pump(0.3)
+check("a drag highlights the selection", b"48;2;70;90;130" in s.out)
+check("releasing copies the text without line numbers", clipboard(s.out) == [b" line here\nbrand new first\nbrand new "], repr(clipboard(s.out)))
+check("the bottom bar says it was copied", s.wait_for(b"Copied 37 bytes"), repr(s.out[-120:]))
+
+# the same drag from the left panel stays on the left
+s.mark()
+mouse(s, 0, 3, 4)
+mouse(s, 32, 90, 5)
+mouse(s, 0, 90, 5, release=True)
+s.pump(0.3)
+check("a drag from the left panel copies only the left text", clipboard(s.out) == [b"eep\nold line here"], repr(clipboard(s.out)))
+
+# a click copies nothing; a key drops the highlight
+s.mark()
+mouse(s, 0, 5, 5)
+mouse(s, 0, 5, 5, release=True)
+check("a click copies nothing", clipboard(s.out) == [])
+
+# the wheel scrolls
+s.send(b"]")
+s.wait_for(b"2/2 files")
+s.send(b"w")
+check("w wraps long lines", s.wait_for(b"Line wrapping on"), repr(s.out[-100:]))
+rows = plain_rows(s.out)
+body = [r for r in rows.values() if re.search(r"[a-z]{20}", r)]
+check("wrapped: a long line continues on the next row", len(body) >= 2 and "abcdefghij" in body[0], repr(rows))
+s.mark(); s.send(b"w")
+check("w turns wrapping off again", s.wait_for(b"Line wrapping off"), repr(s.out[-100:]))
+
+# m gives the mouse back to the terminal
+s.mark(); s.send(b"m")
+check("m switches the mouse off", s.wait_for(MOUSE_OFF) and s.wait_for(b"Mouse off"), repr(s.out[-100:]))
+s.mark(); s.send(b"m")
+check("m switches it on again", s.wait_for(MOUSE_ON) and s.wait_for(b"Mouse on"), repr(s.out[-100:]))
+s.mark(); s.send(b"q")
+st = s.status()
+check("q exits and the mouse is switched off", st is not None and MOUSE_OFF in s.out and LEAVE in s.out, repr(s.out[-80:]))
+
+s = Session([BIN, "--no-mouse", SPLIT], rows=24, cols=100)
+check("--no-mouse leaves the mouse alone", s.wait_for(b"1/2 files") and MOUSE_ON not in s.out)
+s.send(b"q")
+s.status()
+
+s = Session([BIN, SPLIT], rows=24, cols=100)
+s.wait_for(b"1/2 files")
+s.mark(); s.send(b"?")
+check("help lists s, w and m", s.wait_for(b"side-by-side") and b"wrap long lines" in s.out and b"mouse on / off" in s.out, repr(s.out[-100:]))
+s.send(b"x")
+os.kill(s.pid, signal.SIGTERM)
+s.status()
+s.pump(0.2)
+check("a fatal signal switches the mouse off too", MOUSE_OFF in s.out and LEAVE in s.out, repr(s.out[-80:]))
+os.unlink(SPLIT)
+
 for d in _homes:
     try:
         os.chmod(d, 0o700)
