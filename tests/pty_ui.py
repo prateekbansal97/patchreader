@@ -201,7 +201,11 @@ s.mark(); s.send(b"\x1b"); time.sleep(0.2); s.send(b"g")
 check("lone ESC is harmless", s.wait_for(b"@@ -0,0 +1,100 @@"), repr(s.out[-80:]))
 s.mark(); s.send(b"\x1b"); time.sleep(0.01); s.send(b"[B")
 check("split escape sequence scrolls", s.wait_for(b"line 21") and WAVE not in s.out, repr(s.out[-80:]))
-s.send(b"g")
+# back to the top, and let that frame arrive: a resize is handled before any key
+# still waiting to be read, so resizing straight away would redraw the old position
+s.mark(); s.send(b"g")
+s.wait_for(b"@@ -0,0 +1,100 @@")
+s.pump(0.2)
 
 # resize: more rows are shown, the header is repainted
 s.mark(); s.resize(30, 100)
