@@ -16,7 +16,7 @@ brew install prateekbansal97/patchreader/patchreader
 Ubuntu (amd64, built on 24.04): download the `.deb` from the [latest release](https://github.com/prateekbansal97/patchreader/releases/latest), then:
 
 ```
-sudo apt install ./patchreader_1.1.0_amd64.deb
+sudo apt install ./patchreader_1.2.0_amd64.deb
 ```
 
 ## Usage
