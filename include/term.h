@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "input.h"
 
@@ -23,6 +24,13 @@ void term_size(int *rows, int *cols);
 /* Blocks for the next key. Returns KEY_RESIZE after a window size change
  * (or after resuming from Ctrl-Z) and KEY_EOF if the terminal is gone. */
 Key term_read_key(void);
+
+/* Like term_read_key, but gives up after wait_ms milliseconds (a negative
+ * value waits for ever) and then returns KEY_NONE. */
+Key term_read_key_for(int wait_ms);
+
+/* Milliseconds from a fixed point in the past (a steady clock). */
+uint64_t term_now_ms(void);
 
 /* Turns mouse reporting (button presses, drags and the wheel) on or off.
  * It is switched off again whenever the terminal is restored. */

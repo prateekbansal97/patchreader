@@ -23,6 +23,11 @@ int cp_width(uint32_t cp);
  * control byte shown as a one-column symbol. */
 size_t text_width(const char *s, size_t n);
 
+/* The display unit at the front of s[0..n) (n >= 1) when it starts at
+ * column col: its code point (U+0020 for a tab), the bytes it takes and its
+ * columns (0 for a combining mark). */
+uint32_t text_next(const char *s, size_t n, size_t col, size_t *used, size_t *w);
+
 /* Appends the part of the text covering display columns [skip, skip+cols),
  * made safe for a terminal: tabs become spaces, control bytes become
  * visible symbols (ESC -> U+241B), invalid UTF-8 becomes U+FFFD, and a wide

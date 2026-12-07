@@ -622,6 +622,68 @@ s.pump(0.2)
 check("a fatal signal switches the mouse off too", MOUSE_OFF in s.out and LEAVE in s.out, repr(s.out[-80:]))
 os.unlink(SPLIT)
 
+# ---- multiple clicks, the header, panning and scrolling past the edge ----
+import base64, re
+
+_c = tempfile.NamedTemporaryFile("w", suffix=".patch", delete=False)
+_c.write("diff --git a/tools/gen.py b/tools/gen.py\nnew file mode 100644\n--- /dev/null\n+++ b/tools/gen.py\n@@ -0,0 +1,300 @@\n")
+_c.write("+out = foo.bar_baz(x)\n")
+_c.write("+" + " ".join("w%03d" % i for i in range(60)) + "\n")
+for n in range(3, 301):
+    _c.write("+row %d\n" % n)
+_c.close()
+CLICKS = _c.name
+
+def copied(s):
+    found = re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x07", s.out)
+    return base64.b64decode(found[-1]) if found else None
+
+def press(x, y):
+    return b"\x1b[<0;%d;%dM" % (x, y)
+
+def release(x, y):
+    return b"\x1b[<0;%d;%dm" % (x, y)
+
+def clicks(s, x, y, n):
+    time.sleep(0.5)  # longer than a double click, so earlier presses do not count
+    s.mark()
+    s.send((press(x, y) + release(x, y)) * n)
+    s.pump(0.4)
+    return copied(s)
+
+s = Session([BIN, CLICKS], rows=24, cols=80)
+s.wait_for(b"READ-ONLY")
+# header row 1, wave 2, hunk 3, first line 4; text starts at column 10
+check("one click copies nothing", clicks(s, 22, 4, 1) is None, repr(copied(s)))
+c = clicks(s, 22, 4, 2)
+check("double click copies the word", c == b"bar_baz", repr(c))
+c = clicks(s, 22, 4, 3)
+check("triple click copies up to the blanks", c == b"foo.bar_baz(x)", repr(c))
+c = clicks(s, 22, 4, 4)
+check("four clicks copy the line", c == b"out = foo.bar_baz(x)", repr(c))
+c = clicks(s, 20, 1, 2)
+check("double click on the path copies it", c == b"tools/gen.py", repr(c))
+
+s.mark(); s.send(b"\x1b[<69;20;10M" * 5)
+check("Shift + wheel pans right", s.wait_for(b"w004"))
+s.pump(0.3)
+s.mark(); s.send(b"\x1b[<68;20;10M" * 5)
+check("Shift + wheel pans back", s.wait_for(b"w000 w001"), repr(s.out[-100:]))
+
+s.send(b"G"); s.pump(0.3)
+s.mark(); s.send(press(20, 20) + b"\x1b[<32;20;1M")
+s.pump(1.5)  # the pointer does not move: only the clock scrolls
+s.send(release(20, 1)); s.pump(0.5)
+c = copied(s)
+lines = c.count(b"\n") + 1 if c else 0
+check("holding a drag past the top keeps scrolling, fast", lines > 60, str(lines))
+s.mark(); s.pump(0.5)
+check("nothing is redrawn after the button is let go", s.out == b"", repr(s.out[:80]))
+s.send(b"q")
+st = s.status()
+check("quits after the clicks", st is not None and LEAVE in s.out)
+os.unlink(CLICKS)
+
 for d in _homes:
     try:
         os.chmod(d, 0o700)

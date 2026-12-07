@@ -159,12 +159,36 @@ static size_t put_ascii(Buf *o, const char *s, size_t cols) {
 }
 
 /* " <pre> <path> ...... <post> " on one line, the path clipped to fit. */
-static void path_line(Buf *o, const char *pre, const char *path, const char *post, size_t cols) {
+/* The text before and after the path in the header. */
+static void title_parts(const FileDiff *f, size_t file_idx, size_t file_count, char *pre, size_t pre_n,
+                        char *post, size_t post_n) {
+    snprintf(pre, pre_n, " %zu/%zu files   %c  ", file_idx + 1, file_count, diffstatus_letter(f->status));
+    snprintf(post, post_n, "  +%zu -%zu ", f->adds, f->dels);
+}
+
+/* The path in the header: from x0, w columns. */
+static void title_place(const char *pre, const char *path, const char *post, size_t cols, size_t *x0,
+                        size_t *w) {
+    size_t plen = strlen(pre);
+    size_t used = plen < cols ? plen : cols;
+    size_t rlen = strlen(post);
+    size_t room = cols - used;
+    size_t path_cols = room > rlen ? room - rlen : room;
+    size_t pw = text_width(path, strlen(path));
+    *x0 = used;
+    *w = pw < path_cols ? pw : path_cols;
+}
+
+/* path_style: the path's own style (with `back` after it), or NULL. */
+static void path_line(Buf *o, const char *pre, const char *path, const char *post, size_t cols,
+                      const char *path_style, const char *back) {
     size_t used = put_ascii(o, pre, cols);
     size_t rlen = strlen(post);
     size_t room = cols - used;
     size_t path_cols = room > rlen ? room - rlen : room;
+    if (path_style) buf_puts(o, path_style);
     used += text_window(o, path, strlen(path), 0, path_cols);
+    if (path_style) buf_puts(o, back);
     if (cols >= used + rlen) {
         pad(o, cols - used - rlen);
         buf_puts(o, post);
@@ -184,10 +208,8 @@ static void draw_header(Buf *o, const Theme *t, const RenderView *v, size_t cols
     } else {
         const FileDiff *f = v->model->file;
         char pre[64], post[64];
-        snprintf(pre, sizeof pre, " %zu/%zu files   %c  ", v->file_idx + 1, v->file_count,
-                 diffstatus_letter(f->status));
-        snprintf(post, sizeof post, "  +%zu -%zu ", f->adds, f->dels);
-        path_line(o, pre, filediff_path(f), post, cols);
+        title_parts(f, v->file_idx, v->file_count, pre, sizeof pre, post, sizeof post);
+        path_line(o, pre, filediff_path(f), post, cols, v->title_sel ? t->sel : NULL, t->header);
     }
     buf_puts(o, t->reset);
 }
@@ -611,6 +633,13 @@ static const char *const HELP[] = {
     "   m                       mouse on / off (drag selects and copies text)",
     "   ?                       this help",
     "   q                       quit",
+    "",
+    " Mouse",
+    "   drag                    select text and copy it",
+    "   double click            word (the file path in the header)",
+    "   triple click            everything between two spaces",
+    "   four clicks             the whole line",
+    "   Shift + wheel           pan sideways",
 };
 
 static void draw_help_row(Buf *o, const Theme *t, size_t i, size_t cols) {
@@ -627,7 +656,7 @@ static void draw_pick_row(Buf *o, const Theme *t, const RenderView *v, size_t id
     char pre[32], post[64];
     snprintf(pre, sizeof pre, " %c %c  ", idx == v->file_idx ? '*' : ' ', diffstatus_letter(f->status));
     snprintf(post, sizeof post, "  +%zu -%zu ", f->adds, f->dels);
-    path_line(o, pre, filediff_path(f), post, cols);
+    path_line(o, pre, filediff_path(f), post, cols, NULL, NULL);
     buf_puts(o, t->reset);
 }
 
@@ -745,4 +774,89 @@ void render_selection_text(const Model *m, const Selection *s, Buf *out) {
         last = idx;
         if (lo < hi) text_window(out, r->text, r->len, lo, hi - lo);
     }
+}
+
+bool render_title_hit(const Model *m, size_t file_idx, size_t file_count, int cols, int x) {
+    if (cols <= 0 || x < 1) return false;
+    char pre[64], post[64];
+    title_parts(m->file, file_idx, file_count, pre, sizeof pre, post, sizeof post);
+    size_t x0, w;
+    title_place(pre, filediff_path(m->file), post, (size_t)cols, &x0, &w);
+    size_t cx = (size_t)(x - 1);
+    return cx >= x0 && cx < x0 + w;
+}
+
+/* What a double click groups: blanks, word characters, or (2) one other character. */
+static int char_class(uint32_t cp, int unit) {
+    bool blank = cp == ' ';
+    if (unit >= 3) return blank ? 0 : 1;
+    if (blank) return 0;
+    if ((cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || cp == '_' ||
+        cp >= 0x80)
+        return 1;
+    return 2;
+}
+
+typedef struct {
+    size_t col, w;
+    int cls;
+} Cell;
+
+bool render_select_unit(const Model *m, size_t view, int panel, size_t col, int unit, Selection *s) {
+    if (view >= model_view_len(m) || panel < 0 || panel > 1) return false;
+    size_t idx, part = 0;
+    if (m->view_on) {
+        const ViewRow *vr = vec_at(&m->view, view);
+        idx = panel == 0 ? vr->l : vr->r;
+        part = vr->part;
+    } else {
+        idx = view;
+    }
+    if (idx == SIZE_MAX) return false;
+    const Row *r = vec_at(&m->rows, idx);
+    if (r->kind != ROW_CONTEXT && r->kind != ROW_ADD && r->kind != ROW_DEL) return false;
+
+    /* the characters of the line, with the columns they start at */
+    Vec cells;
+    vec_init(&cells, sizeof(Cell));
+    size_t i = 0, at = 0;
+    while (i < r->len) {
+        size_t used, w;
+        uint32_t cp = text_next(r->text + i, r->len - i, at, &used, &w);
+        i += used;
+        if (w == 0) continue; /* a combining mark belongs to the character before it */
+        Cell *c = vec_push(&cells);
+        c->col = at;
+        c->w = w;
+        c->cls = char_class(cp, unit);
+        at += w;
+    }
+    size_t a = 0, b = 0; /* text columns, both ends included */
+    if (cells.len > 0) {
+        if (unit >= 4) {
+            b = at - 1;
+        } else {
+            size_t k = 0;
+            while (k + 1 < cells.len && ((const Cell *)vec_at(&cells, k + 1))->col <= col) k++;
+            const Cell *c = vec_at(&cells, k);
+            size_t lo = k, hi = k;
+            if (c->cls != 2) {
+                while (lo > 0 && ((const Cell *)vec_at(&cells, lo - 1))->cls == c->cls) lo--;
+                while (hi + 1 < cells.len && ((const Cell *)vec_at(&cells, hi + 1))->cls == c->cls) hi++;
+            }
+            const Cell *first = vec_at(&cells, lo), *last = vec_at(&cells, hi);
+            a = first->col;
+            b = last->col + last->w - 1;
+        }
+    }
+    vec_free(&cells);
+
+    size_t first_view = view - part; /* the line's first screen row */
+    s->active = true;
+    s->panel = panel;
+    s->av = first_view + (m->wrap ? a / m->wrap : 0);
+    s->ac = a;
+    s->cv = first_view + (m->wrap ? b / m->wrap : 0);
+    s->cc = b;
+    return true;
 }

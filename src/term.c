@@ -12,6 +12,7 @@
 #include <sys/ioctl.h>
 #include <sys/select.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "util.h"
@@ -157,8 +158,19 @@ void term_write(const char *s, size_t n) {
     }
 }
 
+uint64_t term_now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
 Key term_read_key(void) {
+    return term_read_key_for(-1);
+}
+
+Key term_read_key_for(int wait_ms) {
     Key key = {KEY_NONE, 0, 0, 0};
+    uint64_t deadline = wait_ms >= 0 ? term_now_ms() + (uint64_t)wait_ms : 0;
     for (;;) {
         if (g_winch) {
             g_winch = 0;
@@ -179,11 +191,17 @@ Key term_read_key(void) {
             continue;
         }
 
+        int ms = g_inlen > 0 ? ESC_MS : POLL_MS;
+        if (wait_ms >= 0 && g_inlen == 0) {
+            uint64_t now = term_now_ms();
+            if (now >= deadline) return key; /* KEY_NONE: nothing came in time */
+            if (deadline - now < (uint64_t)ms) ms = (int)(deadline - now);
+        }
+
         /* select, not poll: poll() does not work on tty devices on macOS */
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(g_fd, &rfds);
-        int ms = g_inlen > 0 ? ESC_MS : POLL_MS;
         struct timeval tv;
         tv.tv_sec = ms / 1000;
         tv.tv_usec = (suseconds_t)(ms % 1000) * 1000;

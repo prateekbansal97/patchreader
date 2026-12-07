@@ -27,7 +27,7 @@ typedef enum {
     KEY_MOUSE   /* a mouse event: kind in Key.ch (MOUSE_*), cell in Key.x / Key.y (1-based) */
 } KeyType;
 
-enum { MOUSE_PRESS, MOUSE_DRAG, MOUSE_RELEASE, MOUSE_WHEEL_UP, MOUSE_WHEEL_DOWN };
+enum { MOUSE_PRESS, MOUSE_DRAG, MOUSE_RELEASE, MOUSE_WHEEL_UP, MOUSE_WHEEL_DOWN, MOUSE_WHEEL_LEFT, MOUSE_WHEEL_RIGHT };
 
 typedef struct {
     KeyType type;

@@ -51,6 +51,7 @@ typedef struct {
     size_t input_len;
     const char *status; /* message for the bottom bar (may be NULL or "") */
     const Selection *sel; /* mouse selection to highlight (may be NULL) */
+    bool title_sel;       /* the file path in the header is selected */
 } RenderView;
 
 void render_layout(const Model *m, bool split, int cols, Layout *out);
@@ -63,6 +64,16 @@ size_t render_wrap_cols(const Model *m, bool split, int cols);
  * Returns false when there is no text there. */
 bool render_hit(const Model *m, int cols, size_t left, size_t view, int x, int panel_hint,
                 int *panel, size_t *col);
+
+/* The unit of text around text column col of view row `view` in `panel`, as
+ * a selection: 2 a word (letters, digits and '_'; any other character is a
+ * unit of its own), 3 everything between two blanks, 4 the whole line (all
+ * of its wrapped rows). A run of blanks is a unit too. False when there is
+ * no text row there. */
+bool render_select_unit(const Model *m, size_t view, int panel, size_t col, int unit, Selection *s);
+
+/* True when screen column x (1-based) of the header is on the file path. */
+bool render_title_hit(const Model *m, size_t file_idx, size_t file_count, int cols, int x);
 
 /* The selected text as plain UTF-8, lines joined with newlines. */
 void render_selection_text(const Model *m, const Selection *s, Buf *out);

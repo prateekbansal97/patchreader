@@ -83,7 +83,7 @@ static Key random_key(void) {
     k.ch = (uint32_t)(unsigned char)chars[rnd() % (sizeof chars - 1)];
     if (rnd() % 20 == 0) k.ch = rnd() % 0x110000u; /* any code point, valid or not */
     if (k.type == KEY_CTRL) k.ch = 'a' + rnd() % 26;
-    if (k.type == KEY_MOUSE) k.ch = rnd() % 5;
+    if (k.type == KEY_MOUSE) k.ch = rnd() % 7;
     return k;
 }
 
@@ -132,6 +132,7 @@ static void exercise(const Patch *p) {
         v.query_len = nav.query_len;
         v.status = nav.status;
         v.sel = &nav.sel;
+        v.title_sel = nav.title_sel;
 
         buf_clear(&frame);
         render_frame(&frame, &v);
@@ -147,6 +148,13 @@ static void exercise(const Patch *p) {
 
         Key k = random_key();
         nav.quit = false;
+        nav.now_ms += 1 + rnd() % 600;
+        /* press again where the last press was, so double and triple clicks happen */
+        if (k.type == KEY_MOUSE && k.ch == MOUSE_PRESS && rnd() % 2) {
+            k.x = nav.click_x;
+            k.y = nav.click_y;
+        }
+        if (rnd() % 4 == 0) nav_tick(&nav, &m, rows, cols);
         if (nav_key(&nav, k, &m, rows, cols)) {
             model_free(&m);
             model_build(&m, p, vec_at(&p->files, nav.file));

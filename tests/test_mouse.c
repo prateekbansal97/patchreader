@@ -59,15 +59,17 @@ static void test_events(void) {
     /* modifier bits (shift 4, alt 8, ctrl 16) do not change which button it is */
     MOUSE("\x1b[<4;5;5M", MOUSE_PRESS, 5, 5);
     MOUSE("\x1b[<16;5;5M", MOUSE_PRESS, 5, 5);
-    MOUSE("\x1b[<68;5;5M", MOUSE_WHEEL_UP, 5, 5);
+    MOUSE("\x1b[<68;5;5M", MOUSE_WHEEL_LEFT, 5, 5);  /* Shift + wheel: sideways */
+    MOUSE("\x1b[<69;5;5M", MOUSE_WHEEL_RIGHT, 5, 5);
+    MOUSE("\x1b[<66;5;5M", MOUSE_WHEEL_LEFT, 5, 5);  /* a sideways wheel */
+    MOUSE("\x1b[<67;5;5M", MOUSE_WHEEL_RIGHT, 5, 5);
+    MOUSE("\x1b[<80;5;5M", MOUSE_WHEEL_UP, 5, 5);    /* Ctrl + wheel: still up */
 }
 
 static void test_other_buttons_ignored(void) {
     IGNORED("\x1b[<1;5;5M");   /* middle button */
     IGNORED("\x1b[<2;5;5M");   /* right button */
     IGNORED("\x1b[<35;5;5M");  /* motion with no button */
-    IGNORED("\x1b[<66;5;5M");  /* wheel left or right */
-    IGNORED("\x1b[<67;5;5M");
 }
 
 /* Reports that are not well formed: never a mouse event, and something is always consumed. */
@@ -155,7 +157,7 @@ static void test_random_bytes(void) {
         CHECK(used <= n);
         if (k.type == KEY_MOUSE) {
             CHECK(used > 0);
-            CHECK(k.ch <= MOUSE_WHEEL_DOWN);
+            CHECK(k.ch <= MOUSE_WHEEL_RIGHT);
             CHECK(k.x >= 0 && k.y >= 0);
         }
         free(p);

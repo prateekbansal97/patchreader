@@ -38,10 +38,14 @@ static size_t parse_mouse(const unsigned char *in, size_t n, Key *out) {
     unsigned b = v[0];
     out->x = (int)v[1];
     out->y = (int)v[2];
-    if (b & 64u) { /* wheel */
-        if ((b & 3u) == 0) out->ch = MOUSE_WHEEL_UP;
-        else if ((b & 3u) == 1) out->ch = MOUSE_WHEEL_DOWN;
-        else return set(out, KEY_NONE, i);
+    if (b & 64u) { /* wheel: Shift turns it sideways, and some terminals report sideways wheels */
+        bool shift = (b & 4u) != 0;
+        switch (b & 3u) {
+        case 0: out->ch = shift ? MOUSE_WHEEL_LEFT : MOUSE_WHEEL_UP; break;
+        case 1: out->ch = shift ? MOUSE_WHEEL_RIGHT : MOUSE_WHEEL_DOWN; break;
+        case 2: out->ch = MOUSE_WHEEL_LEFT; break;
+        default: out->ch = MOUSE_WHEEL_RIGHT; break;
+        }
     } else if ((b & 3u) == 0) { /* left button */
         out->ch = release ? MOUSE_RELEASE : (b & 32u) ? MOUSE_DRAG : MOUSE_PRESS;
     } else {

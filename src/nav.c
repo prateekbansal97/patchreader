@@ -318,57 +318,161 @@ void nav_clamp(Nav *n, const Model *m, int rows, int cols) {
     pick_fit(n, rows);
 }
 
-/* Wheel scrolling and selecting text with the left button. */
-static void mouse_event(Nav *n, Key k, const Model *m, int rows, int cols) {
+#define WHEEL_ROWS 3
+#define WHEEL_COLS 4
+#define CLICK_MS 400 /* the most time between the presses of a double click */
+#define EDGE_MS 40   /* a scroll step every this often while the pointer is held past the text */
+
+/* Rows scrolled by one step at the edge: 1 at first, then more and more. */
+static size_t edge_rows(const Nav *n, size_t body) {
+    size_t step = 1 + n->edge_steps / 6;
+    size_t most = body > 2 ? body / 2 : 1;
+    return step < most ? step : most;
+}
+
+/* (v0, c0) before (v1, c1)? */
+static bool pos_before(size_t v0, size_t c0, size_t v1, size_t c1) {
+    return v0 < v1 || (v0 == v1 && c0 < c1);
+}
+
+/* Grows the selection by whole units (words, lines) from the one first clicked to the one at (view, col). */
+static void unit_drag(Nav *n, const Model *m, size_t view, size_t col) {
+    Selection here;
+    int unit = n->clicks;
+    size_t sv = n->unit.av, sc = n->unit.ac, ev = n->unit.cv, ec = n->unit.cc;
+    if (render_select_unit(m, view, n->unit.panel, col, unit, &here)) {
+        if (pos_before(here.av, here.ac, sv, sc)) { sv = here.av; sc = here.ac; }
+        if (pos_before(ev, ec, here.cv, here.cc)) { ev = here.cv; ec = here.cc; }
+    } else if (pos_before(view, col, sv, sc)) {
+        sv = view;
+        sc = col;
+    } else if (pos_before(ev, ec, view, col)) {
+        ev = view;
+        ec = col;
+    }
+    /* the end away from the first unit follows the pointer */
+    bool back = pos_before(sv, sc, n->unit.av, n->unit.ac);
+    n->sel.active = true;
+    n->sel.panel = n->unit.panel;
+    if (back) {
+        n->sel.av = ev; n->sel.ac = ec; n->sel.cv = sv; n->sel.cc = sc;
+    } else {
+        n->sel.av = sv; n->sel.ac = sc; n->sel.cv = ev; n->sel.cc = ec;
+    }
+}
+
+static void mouse_press(Nav *n, Key k, const Model *m, int rows, int cols) {
     size_t body = render_body_rows(rows);
-    size_t max_top = render_max_top(m, rows);
     int y = k.y - 2; /* row of the diff body, negative above it */
     int panel;
     size_t col;
 
-    switch (k.ch) {
-    case MOUSE_WHEEL_UP: n->top = scroll_up(n->top, 3); break;
-    case MOUSE_WHEEL_DOWN: n->top = scroll_down(n->top, 3, max_top); break;
-    case MOUSE_PRESS:
-        n->sel.active = false;
-        n->dragging = false;
-        if (y < 0 || (size_t)y >= body) break;
-        if (render_hit(m, cols, n->left, n->top + (size_t)y, k.x, -1, &panel, &col)) {
-            n->dragging = true;
-            n->sel.panel = panel;
-            n->sel.av = n->sel.cv = n->top + (size_t)y;
-            n->sel.ac = n->sel.cc = col;
+    /* presses in one place in quick succession: 2, 3, 4 clicks, then 1 again */
+    bool again = n->now_ms != 0 && n->clicks > 0 && k.x == n->click_x && k.y == n->click_y &&
+                 n->now_ms - n->click_ms <= CLICK_MS;
+    n->clicks = again && n->clicks < 4 ? n->clicks + 1 : 1;
+    n->click_ms = n->now_ms;
+    n->click_x = k.x;
+    n->click_y = k.y;
+
+    n->sel.active = false;
+    n->title_sel = false;
+    n->dragging = false;
+    n->edge = 0;
+    if (k.y == 1) { /* the header: a double click takes the file path */
+        if (n->clicks >= 2 && render_title_hit(m, n->file, n->file_count, cols, k.x)) {
+            n->title_sel = true;
+            n->copy = true;
         }
-        break;
-    case MOUSE_DRAG: {
-        if (!n->dragging) break;
-        size_t view;
-        if (y < 0) { /* dragging above or below the text scrolls it */
-            n->top = scroll_up(n->top, 1);
-            view = n->top;
-        } else if ((size_t)y >= body) {
-            n->top = scroll_down(n->top, 1, max_top);
-            view = n->top + (body ? body - 1 : 0);
-        } else {
-            view = n->top + (size_t)y;
-        }
-        size_t last = model_view_len(m);
-        if (last == 0) break;
-        if (view >= last) view = last - 1;
-        if (!render_hit(m, cols, n->left, view, k.x, n->sel.panel, &panel, &col)) col = 0;
-        n->sel.cv = view;
-        n->sel.cc = col;
-        n->sel.active = true;
-        break;
+        return;
     }
+    if (y < 0 || (size_t)y >= body) return;
+    size_t view = n->top + (size_t)y;
+    if (!render_hit(m, cols, n->left, view, k.x, -1, &panel, &col)) return;
+    n->dragging = true;
+    if (n->clicks >= 2 && render_select_unit(m, view, panel, col, n->clicks, &n->unit)) {
+        n->sel = n->unit;
+        return;
+    }
+    n->clicks = 1;
+    n->sel.panel = panel;
+    n->sel.av = n->sel.cv = view;
+    n->sel.ac = n->sel.cc = col;
+}
+
+static void mouse_drag(Nav *n, Key k, const Model *m, int rows, int cols) {
+    if (!n->dragging) return;
+    size_t body = render_body_rows(rows);
+    size_t max_top = render_max_top(m, rows);
+    int y = k.y - 2;
+    int panel;
+    size_t col, view;
+    if (y < 0 || (size_t)y >= body) { /* past the top or bottom of the text: scroll */
+        n->edge = y < 0 ? -1 : 1;
+        n->edge_x = k.x;
+        n->edge_y = k.y;
+        size_t step = edge_rows(n, body);
+        n->edge_steps++;
+        if (y < 0) {
+            n->top = scroll_up(n->top, step);
+            view = n->top;
+        } else {
+            n->top = scroll_down(n->top, step, max_top);
+            view = n->top + (body ? body - 1 : 0);
+        }
+    } else {
+        n->edge = 0;
+        n->edge_steps = 0;
+        view = n->top + (size_t)y;
+    }
+    size_t last = model_view_len(m);
+    if (last == 0) return;
+    if (view >= last) view = last - 1;
+    if (!render_hit(m, cols, n->left, view, k.x, n->sel.panel, &panel, &col)) col = 0;
+    if (n->clicks >= 2) {
+        unit_drag(n, m, view, col);
+        return;
+    }
+    n->sel.cv = view;
+    n->sel.cc = col;
+    n->sel.active = true;
+}
+
+/* Wheel scrolling and selecting text with the left button. */
+static void mouse_event(Nav *n, Key k, const Model *m, int rows, int cols) {
+    size_t max_top = render_max_top(m, rows);
+    size_t max_left = render_max_left(m, cols);
+
+    switch (k.ch) {
+    case MOUSE_WHEEL_UP: n->top = scroll_up(n->top, WHEEL_ROWS); break;
+    case MOUSE_WHEEL_DOWN: n->top = scroll_down(n->top, WHEEL_ROWS, max_top); break;
+    case MOUSE_WHEEL_LEFT: n->left = scroll_up(n->left, WHEEL_COLS); break;
+    case MOUSE_WHEEL_RIGHT: n->left = scroll_down(n->left, WHEEL_COLS, max_left); break;
+    case MOUSE_PRESS: mouse_press(n, k, m, rows, cols); break;
+    case MOUSE_DRAG: mouse_drag(n, k, m, rows, cols); break;
     case MOUSE_RELEASE:
+        n->edge = 0;
+        n->edge_steps = 0;
         if (!n->dragging) break;
         n->dragging = false;
-        if (n->sel.active && (n->sel.av != n->sel.cv || n->sel.ac != n->sel.cc)) n->copy = true;
+        /* a double click copies even a single character; a plain click copies nothing */
+        if (n->sel.active && (n->clicks >= 2 || n->sel.av != n->sel.cv || n->sel.ac != n->sel.cc)) n->copy = true;
         else n->sel.active = false;
         break;
     default: break;
     }
+}
+
+int nav_tick_ms(const Nav *n) {
+    return n->mode == NAV_VIEW && n->dragging && n->edge != 0 ? EDGE_MS : -1;
+}
+
+bool nav_tick(Nav *n, const Model *m, int rows, int cols) {
+    if (nav_tick_ms(n) < 0) return false;
+    size_t top = n->top;
+    Key k = {KEY_MOUSE, MOUSE_DRAG, n->edge_x, n->edge_y};
+    mouse_drag(n, k, m, rows, cols);
+    return n->top != top;
 }
 
 bool nav_key(Nav *n, Key k, const Model *m, int rows, int cols) {
@@ -384,7 +488,10 @@ bool nav_key(Nav *n, Key k, const Model *m, int rows, int cols) {
         return false;
     }
     n->sel.active = false; /* any key drops the selection */
+    n->title_sel = false;
     n->dragging = false;
+    n->edge = 0;
+    n->clicks = 0;
     if (n->mode == NAV_PICK) return pick_key(n, k, rows);
     if (n->mode == NAV_SEARCH) return search_key(n, k, m, rows);
     if (n->mode == NAV_HELP) {

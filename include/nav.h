@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "history.h"
 #include "input.h"
@@ -45,6 +46,14 @@ typedef struct {
     Selection sel;                 /* text selected with the mouse */
     bool dragging;                 /* the left button is down */
     bool copy;                     /* a selection was just made: the caller copies it */
+    bool title_sel;                /* the file path in the header is selected (copy copies it) */
+    uint64_t now_ms;               /* when the key came, set by the caller; 0: unknown (no double clicks) */
+    uint64_t click_ms;             /* the last press: when, where, and how many in a row */
+    int click_x, click_y, clicks;
+    Selection unit;                /* a double (or more) click: the text it picked, kept while dragging */
+    int edge;                      /* dragging above (-1) or below (+1) the text, 0 when not */
+    int edge_x, edge_y;            /* where the pointer was */
+    unsigned edge_steps;           /* scroll steps taken at the edge so far: they grow longer */
     bool top_is_row;               /* top holds a model row, not a screen row: the caller converts it */
     bool hist_dirty;               /* a search was added: The caller saves the history */
     char status[NAV_TEXT_MAX + 160]; /* message for the bottom bar, "" if none */
@@ -60,5 +69,14 @@ void nav_clamp(Nav *n, const Model *m, int rows, int cols);
  * jumps to a match in another file): the caller must then rebuild
  * the model for n->file (top and left are already reset to 0). */
 bool nav_key(Nav *n, Key k, const Model *m, int rows, int cols);
+
+/* How long the caller may wait for a key before calling nav_tick: a negative
+ * value when there is no hurry. */
+int nav_tick_ms(const Nav *n);
+
+/* Time passed with no key: while a drag holds the pointer past the top or
+ * bottom of the text this scrolls on, faster the longer it is held. Returns
+ * true when anything changed. */
+bool nav_tick(Nav *n, const Model *m, int rows, int cols);
 
 #endif

@@ -110,6 +110,13 @@ static Unit next_unit(const char *s, size_t n, size_t col) {
     return u;
 }
 
+uint32_t text_next(const char *s, size_t n, size_t col, size_t *used, size_t *w) {
+    Unit u = next_unit(s, n, col);
+    *used = u.used;
+    *w = u.w;
+    return u.cp;
+}
+
 size_t text_width(const char *s, size_t n) {
     size_t col = 0, i = 0;
     while (i < n) {

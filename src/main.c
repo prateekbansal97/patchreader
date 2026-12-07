@@ -79,7 +79,8 @@ static void copy_selection(const Model *m, Nav *n) {
     enum { MAX_COPY = 60000 }; /* many terminals ignore longer clipboard requests */
     Buf text;
     buf_init(&text);
-    render_selection_text(m, &n->sel, &text);
+    if (n->title_sel) buf_puts(&text, filediff_path(m->file));
+    else render_selection_text(m, &n->sel, &text);
     if (text.len == 0) {
         snprintf(n->status, sizeof n->status, "Nothing to copy");
     } else if (text.len > MAX_COPY) {
@@ -141,6 +142,7 @@ static int run_ui(const Patch *patch, bool mono, bool keep_history, bool use_mou
             term_mouse(mouse_on);
         }
         v.sel = &nav.sel;
+        v.title_sel = nav.title_sel;
         nav_clamp(&nav, &m, v.rows, v.cols);
         v.model = &m;
         v.file_idx = nav.file;
@@ -166,7 +168,12 @@ static int run_ui(const Patch *patch, bool mono, bool keep_history, bool use_mou
         render_frame(&frame, &v);
         term_write(frame.data, frame.len);
 
-        Key k = term_read_key();
+        Key k = term_read_key_for(nav_tick_ms(&nav));
+        if (k.type == KEY_NONE) { /* a drag held past the edge of the text scrolls on */
+            nav_tick(&nav, &m, v.rows, v.cols);
+            continue;
+        }
+        nav.now_ms = term_now_ms();
         if (k.type == KEY_RESIZE) clear = true;
         if (nav_key(&nav, k, &m, v.rows, v.cols)) {
             model_free(&m);
