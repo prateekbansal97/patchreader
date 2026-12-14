@@ -60,6 +60,7 @@ void term_restore(void) {
 
 static void on_fatal(int sig) { /* handler is one-shot (SA_RESETHAND): re-raise to die normally */
     restore_tty();
+    signal(sig, SIG_DFL); /* macOS ignores SA_RESETHAND for SIGILL */
     raise(sig);
 }
 
