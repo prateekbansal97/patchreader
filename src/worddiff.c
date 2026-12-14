@@ -184,9 +184,9 @@ static bool squash(const Tok *ta, size_t na, uint8_t *ka, const Tok *tb, size_t 
         while (e + 1 < ca && ma[e + 1] == ma[e] + 1 && mb[e + 1] == mb[e] + 1) e++;
         bool word = false;
         for (size_t x = k; x <= e; x++)
-            if (ta[ma[x]].cls == 0) word = true;
-        bool before = ma[k] > 0 && !ka[ma[k] - 1] && mb[k] > 0 && !kb[mb[k] - 1];
-        bool after = ma[e] + 1 < na && !ka[ma[e] + 1] && mb[e] + 1 < nb && !kb[mb[e] + 1];
+            if (ta[ma[x]].cls == 0 || ta[ma[x]].cls == 3) word = true; /* a line break that lines up stays */
+        bool before = (ma[k] > 0 && !ka[ma[k] - 1]) || (mb[k] > 0 && !kb[mb[k] - 1]);
+        bool after = (ma[e] + 1 < na && !ka[ma[e] + 1]) || (mb[e] + 1 < nb && !kb[mb[e] + 1]);
         if (!word && before && after) {
             for (size_t x = k; x <= e; x++) {
                 ka[ma[x]] = 0;
@@ -265,20 +265,126 @@ static void collect(const Tok *t, size_t n, const uint8_t *kept, Vec *out) {
 
 static bool spacing_only(const Tok *t, size_t n, const uint8_t *kept, size_t i) {
     if (t[i].cls != 1) return false;
-    if (i == 0 || t[i - 1].p == NULL) {
-        for (size_t j = i + 1; j < n && t[j].p != NULL; j++)
-            if (kept[j]) return true;
-    }
     return (i + 1 == n || t[i + 1].p == NULL) && i > 0 && kept[i - 1];
 }
 
 
+/* Whether each line of a side has something in common with the other side:
+ * a word or punctuation mark that was matched. A blank line has when the
+ * line break before it was matched (the break after it, for the first line).
+ * `has` gets one entry per line, indexed by line - first. */
+static void lines_in_common(const Tok *t, size_t n, const uint8_t *kept, size_t first, size_t count,
+                            uint8_t *has) {
+    uint8_t *words = xcalloc(count ? count : 1, 1);   /* the line has a word or punctuation mark */
+    uint8_t *brk_in = xcalloc(count ? count : 1, 1);  /* the break before it was matched */
+    uint8_t *brk_out = xcalloc(count ? count : 1, 1); /* the break after it was matched */
+    for (size_t i = 0; i < n; i++) {
+        size_t l = t[i].line - first;
+        if (l >= count) continue;
+        if (t[i].p == NULL) {
+            if (kept[i]) {
+                brk_in[l] = 1;
+                if (l > 0) brk_out[l - 1] = 1;
+            }
+        } else if (t[i].cls != 1) {
+            words[l] = 1;
+            if (kept[i]) has[l] = 1;
+        }
+    }
+    for (size_t l = 0; l < count; l++) {
+        if (words[l]) continue;
+        has[l] = brk_in[l] || brk_out[l]; /* blank line */
+    }
+    free(words);
+    free(brk_in);
+    free(brk_out);
+}
+
+/* A line that starts with a run of punctuation (a comment lead like three slashes) also
+ * starts a line on the other side: such a lead is no change, whatever the
+ * rest of the line says. Marks the tokens of those leads, and the blanks
+ * before and after them, in skip. Only lines that have something in common
+ * with the other side are looked at; a run is at least two bytes. */
+static void lead_runs(const Tok *t, size_t n, const uint8_t *kept, const uint8_t *has, size_t first,
+                      const Tok *o, size_t no, uint8_t *skip) {
+    /* the leads of the other side: [start, end) pointers */
+    Vec leads;
+    vec_init(&leads, sizeof(const char *[2]));
+    for (size_t j = 0; j < no; j++) {
+        bool line_start = j == 0 || o[j - 1].p == NULL;
+        if (!line_start || o[j].p == NULL) continue;
+        size_t k = j;
+        while (k < no && o[k].p != NULL && o[k].cls == 1) k++;
+        size_t b = k;
+        while (k < no && o[k].p != NULL && o[k].cls == 2) k++;
+        if (k - b >= 2) {
+            const char **e = vec_push(&leads);
+            e[0] = o[b].p;
+            e[1] = o[k - 1].p + o[k - 1].len;
+        }
+    }
+    for (size_t i = 0; i < n; i++) {
+        bool line_start = i == 0 || t[i - 1].p == NULL;
+        if (!line_start || t[i].p == NULL || !has[t[i].line - first]) continue;
+        size_t k = i;
+        while (k < n && t[k].p != NULL && t[k].cls == 1) k++;
+        size_t b = k;
+        while (k < n && t[k].p != NULL && t[k].cls == 2 && !kept[k]) k++;
+        if (k - b < 2) continue;
+        const char *s = t[b].p, *e = t[k - 1].p + t[k - 1].len;
+        bool same = false;
+        for (size_t x = 0; x < leads.len && !same; x++) {
+            const char *const *l = vec_at(&leads, x);
+            same = (size_t)(l[1] - l[0]) == (size_t)(e - s) && memcmp(l[0], s, (size_t)(e - s)) == 0;
+        }
+        if (!same) continue;
+        for (size_t x = i; x < k; x++) skip[x] = 1;
+        if (k < n && t[k].p != NULL && t[k].cls == 1) skip[k] = 1;
+    }
+    vec_free(&leads);
+}
+
+/* An indent that is only longer or shorter than the indent of the line it is
+ * matched with is no change: marks the leading blanks (in skip) of lines
+ * whose first match has a partner that also follows leading blanks. */
+static void indent_changes(const Tok *t, size_t n, const uint8_t *kept, const Tok *o, size_t no,
+                           const uint8_t *ko, uint8_t *skip) {
+    size_t *po = xmalloc((no ? no : 1) * sizeof *po), c = 0;
+    for (size_t j = 0; j < no; j++)
+        if (ko[j]) po[c++] = j;
+    size_t k = 0; /* index of the next kept token of t among the kept ones */
+    for (size_t i = 0; i < n; i++) {
+        if (!kept[i]) continue;
+        size_t my = k++;
+        bool first_kept = true; /* the first matched token on its line */
+        for (size_t x = i; x > 0 && t[x - 1].p != NULL; x--)
+            if (kept[x - 1]) first_kept = false;
+        if (!first_kept || my >= c) continue;
+        size_t j = po[my];
+        bool o_indent = j > 0 && o[j - 1].cls == 1 && o[j - 1].p != NULL && (j == 1 || o[j - 2].p == NULL);
+        bool t_indent = i > 0 && t[i - 1].cls == 1 && t[i - 1].p != NULL && (i == 1 || t[i - 2].p == NULL);
+        if (o_indent && t_indent && !kept[i - 1]) skip[i - 1] = 1;
+    }
+    free(po);
+}
+
 /* The same for a block: ranges never join across lines, and the line breaks
- * themselves are not marked. */
-static void collect_block(const Tok *t, size_t n, const uint8_t *kept, Vec *out) {
+ * themselves are not marked. Lines with nothing in common are left to
+ * the caller (their `has` entry is 0). */
+static void collect_block(const Tok *t, size_t n, const uint8_t *kept, const uint8_t *has, size_t first,
+                          const uint8_t *skip, Vec *out) {
     for (size_t i = 0; i < n; i++) {
         if (kept[i] || t[i].p == NULL) continue;
+        if (!has[t[i].line - first] || skip[i]) continue;
         if (spacing_only(t, n, kept, i)) continue;
+        if (t[i].cls == 1 && i > 0 && i + 1 < n && t[i - 1].p != NULL && t[i + 1].p != NULL &&
+            kept[i - 1] && kept[i + 1]) { /* only blanks between two matches: a thin line */
+            BlockSpan *pt = vec_push(out);
+            pt->line = t[i].line;
+            pt->span.start = pt->span.end = t[i].off;
+            pt->whole = false;
+            continue;
+        }
         size_t start = t[i].off, end = t[i].off + t[i].len;
         if (out->len > 0) {
             BlockSpan *last = vec_at(out, out->len - 1);
@@ -293,7 +399,110 @@ static void collect_block(const Tok *t, size_t n, const uint8_t *kept, Vec *out)
         b->line = t[i].line;
         b->span.start = start;
         b->span.end = end;
+        b->whole = false;
     }
+}
+
+/* Lines with nothing in common are one span each; the indent of such a line
+ * stays out of it: a different indent is no change. */
+static void whole_lines(const Tok *t, size_t n, const BlockLine *lines, size_t first,
+                        size_t count, const uint8_t *has, Vec *out) {
+    size_t *indent = xcalloc(count ? count : 1, sizeof *indent);
+    for (size_t i = 0; i < n; i++) {
+        if (t[i].p == NULL || t[i].cls != 1 || (i > 0 && t[i - 1].p != NULL)) continue;
+        size_t l = t[i].line - first;
+        if (l < count && !has[l]) indent[l] = t[i].off + t[i].len;
+    }
+    for (size_t l = 0; l < count; l++) {
+        if (has[l]) continue;
+        BlockSpan *b = vec_push(out);
+        b->line = first + l;
+        b->span.start = indent[l];
+        b->span.end = lines[first + l].len;
+        b->whole = indent[l] == 0;
+        if (indent[l] != 0) {
+            BlockSpan *tl = vec_push(out);
+            tl->line = first + l;
+            tl->span.start = tl->span.end = SIZE_MAX;
+            tl->tail = true;
+        }
+    }
+    free(indent);
+}
+
+/* A line break that follows a matched token on both sides is a match too. */
+static void pair_breaks(const Tok *ta, size_t na, uint8_t *ka, const Tok *tb, size_t nb, uint8_t *kb) {
+    size_t i = 0, j = 0;
+    for (;;) {
+        while (i < na && !ka[i]) i++;
+        while (j < nb && !kb[j]) j++;
+        if (i >= na || j >= nb) break;
+        if (i + 1 < na && j + 1 < nb && ta[i].p != NULL && tb[j].p != NULL && ta[i + 1].p == NULL &&
+            tb[j + 1].p == NULL && !ka[i + 1] && !kb[j + 1]) {
+            ka[i + 1] = kb[j + 1] = 1;
+        }
+        i++;
+        j++;
+    }
+}
+
+/* Lines whose break to the next line has no partner on the other side. */
+static void collect_tails(const Tok *t, size_t n, const uint8_t *kept, const uint8_t *has, size_t first,
+                          size_t count, Vec *out) {
+    for (size_t i = 0; i < n; i++) {
+        if (t[i].p != NULL || kept[i] || t[i].line <= first) continue;
+        size_t l = t[i].line - first - 1;
+        if (l >= count || !has[l]) continue;
+        BlockSpan *b = vec_push(out);
+        b->line = first + l;
+        b->span.start = b->span.end = SIZE_MAX;
+        b->whole = false;
+        b->tail = true;
+    }
+}
+
+static bool real_token(const Tok *t) {
+    return t->p != NULL && t->cls != 1;
+}
+
+/* Thin lines: where two matched tokens sit side by side in `x` but the
+ * other text `y` has words between their partners, that is where words
+ * were left out of x. The point is the end of the first token, which must
+ * be a blank (or the end of the line) for a line to be drawn on it. */
+static void collect_points(const Tok *tx, const uint8_t *kx, size_t nx, const Tok *ty, const uint8_t *ky,
+                           size_t ny, const uint8_t *has_x, size_t first_x, Vec *out) {
+    size_t *mx = xmalloc((nx ? nx : 1) * sizeof *mx), *my = xmalloc((ny ? ny : 1) * sizeof *my);
+    size_t cx = 0, cy = 0;
+    for (size_t i = 0; i < nx; i++)
+        if (kx[i]) mx[cx++] = i;
+    for (size_t j = 0; j < ny; j++)
+        if (ky[j]) my[cy++] = j;
+    if (cx == cy) {
+        for (size_t k = 0; k + 1 < cx; k++) {
+            const Tok *l = &tx[mx[k]], *r = &tx[mx[k + 1]];
+            if (l->p == NULL || r->p == NULL || l->line != r->line || !has_x[l->line - first_x]) continue;
+            bool x_gap = false, y_gap = false;
+            for (size_t i = mx[k] + 1; i < mx[k + 1]; i++)
+                if (real_token(&tx[i]) || tx[i].p == NULL) x_gap = true;
+            for (size_t j = my[k] + 1; j < my[k + 1]; j++)
+                if (real_token(&ty[j])) y_gap = true;
+            if (x_gap || !y_gap) continue;
+            BlockSpan *b = vec_push(out);
+            b->line = l->line;
+            bool inner_blank = l->cls == 1 && mx[k] > 0 && tx[mx[k] - 1].p != NULL; /* not the indent */
+            b->span.start = b->span.end = inner_blank ? l->off : l->off + l->len;
+            b->whole = false;
+        }
+    }
+    free(mx);
+    free(my);
+}
+
+static int cmp_block_span(const void *x, const void *y) {
+    const BlockSpan *a = x, *b = y;
+    if (a->line != b->line) return a->line < b->line ? -1 : 1;
+    if (a->span.start != b->span.start) return a->span.start < b->span.start ? -1 : 1;
+    return a->span.end < b->span.end ? -1 : a->span.end > b->span.end ? 1 : 0;
 }
 
 bool word_diff(const char *a, size_t an, const char *b, size_t bn, Vec *sa, Vec *sb) {
@@ -329,12 +538,8 @@ bool word_diff(const char *a, size_t an, const char *b, size_t bn, Vec *sa, Vec 
 
 bool word_diff_block(const BlockLine *lines, size_t nd, size_t na, Vec *out) {
     if (nd == 0 || na == 0 || nd + na > WORDDIFF_BLOCK_MAX_LINES) return false;
-    size_t bytes_a = 0, bytes_b = 0;
-    for (size_t i = 0; i < nd + na; i++) {
+    for (size_t i = 0; i < nd + na; i++)
         if (lines[i].len > WORDDIFF_MAX_LINE) return false;
-        if (i < nd) bytes_a += lines[i].len;
-        else bytes_b += lines[i].len;
-    }
 
     Vec va, vb;
     vec_init(&va, sizeof(Tok));
@@ -353,11 +558,42 @@ bool word_diff_block(const BlockLine *lines, size_t nd, size_t na, Vec *out) {
     uint8_t *kb = xcalloc(n2 ? n2 : 1, 1);
 
     bool ok = match_tokens(ta, n1, tb, n2, ka, kb, MAX_BLOCK_MIDDLE, true);
-    size_t shorter = bytes_a < bytes_b ? bytes_a : bytes_b;
-    if (ok && matched_bytes(ta, n1, ka) * 10 < shorter * 3) ok = false;
     if (ok) {
-        collect_block(ta, n1, ka, out);
-        collect_block(tb, n2, kb, out);
+        pair_breaks(ta, n1, ka, tb, n2, kb);
+        size_t start = out->len;
+        uint8_t *has_a = xcalloc(nd, 1), *has_b = xcalloc(na, 1);
+        lines_in_common(ta, n1, ka, 0, nd, has_a);
+        lines_in_common(tb, n2, kb, nd, na, has_b);
+        uint8_t *skip_a = xcalloc(n1 ? n1 : 1, 1), *skip_b = xcalloc(n2 ? n2 : 1, 1);
+        lead_runs(ta, n1, ka, has_a, 0, tb, n2, skip_a);
+        lead_runs(tb, n2, kb, has_b, nd, ta, n1, skip_b);
+        indent_changes(ta, n1, ka, tb, n2, kb, skip_a);
+        indent_changes(tb, n2, kb, ta, n1, ka, skip_b);
+        collect_block(ta, n1, ka, has_a, 0, skip_a, out);
+        collect_block(tb, n2, kb, has_b, nd, skip_b, out);
+        free(skip_a);
+        free(skip_b);
+        whole_lines(ta, n1, lines, 0, nd, has_a, out);
+        whole_lines(tb, n2, lines, nd, na, has_b, out);
+        collect_tails(ta, n1, ka, has_a, 0, nd, out);
+        collect_tails(tb, n2, kb, has_b, nd, na, out);
+        collect_points(ta, ka, n1, tb, kb, n2, has_a, 0, out);
+        collect_points(tb, kb, n2, ta, ka, n1, has_b, nd, out);
+        if (out->len > start) {
+            qsort((BlockSpan *)out->data + start, out->len - start, sizeof(BlockSpan), cmp_block_span);
+            size_t w = start; /* drop repeated points */
+            for (size_t r = start; r < out->len; r++) {
+                const BlockSpan *c = vec_at(out, r);
+                if (w > start) {
+                    const BlockSpan *p = vec_at(out, w - 1);
+                    if (c->line == p->line && c->span.start == p->span.start && c->span.end == p->span.end) continue;
+                }
+                *(BlockSpan *)vec_at(out, w++) = *c;
+            }
+            out->len = w;
+        }
+        free(has_a);
+        free(has_b);
     }
 
     free(ka);

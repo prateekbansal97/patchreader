@@ -607,8 +607,9 @@ static int geometry_ok(const Scr *s, int rows, int cols) {
     return 1;
 }
 
-#define ADD_WORD_T "48;2;34;112;64"
-#define DEL_WORD_T "48;2;140;48;56"
+/* the whole word style: the gutters use the same backgrounds, not bold */
+#define ADD_WORD_T "0;1;38;2;240;240;240;48;2;34;112;64m"
+#define DEL_WORD_T "0;1;38;2;240;240;240;48;2;140;48;56m"
 
 /* The text drawn right after each occurrence of the style (up to the next
  * escape), concatenated. */
@@ -617,9 +618,7 @@ static void word_text(const Buf *raw, const char *style_needle, Buf *out) {
     for (;;) {
         const char *hit = strstr(p, style_needle);
         if (!hit) return;
-        const char *m = strchr(hit, 'm');
-        if (!m) return;
-        m++;
+        const char *m = hit + strlen(style_needle);
         const char *e = strchr(m, '\x1b');
         size_t n = e ? (size_t)(e - m) : strlen(m);
         buf_append(out, m, n);
@@ -673,7 +672,7 @@ static void test_render_marks(void) {
     mx_close(&x);
 }
 
-static void test_render_no_marks(void) {
+static void test_render_whole_rows(void) {
     static const char P[] =
         HDR "@@ -1,2 +1,3 @@\n-completely different\n+nothing alike here at all\n+solo\n k\n";
     Mx x;
@@ -681,19 +680,19 @@ static void test_render_no_marks(void) {
     REQUIRE(mx_open(&x, P, sizeof P - 1));
     draw(&x, 0, 10, 60, true, &s);
     CHECK(geometry_ok(&s, 10, 60));
-    for (int r = 2; r <= 7; r++) {
-        CHECK(strstr(s.raw[r - 1].data, ADD_WORD_T) == NULL);
-        CHECK(strstr(s.raw[r - 1].data, DEL_WORD_T) == NULL);
-    }
-    /* whole-row colors are still there */
-    CHECK(strstr(s.raw[3].data, "48;2;82;38;42") != NULL);
-    CHECK(strstr(s.raw[4].data, "48;2;36;68;46") != NULL);
+    /* nothing in common: every changed row is strong from end to end */
+    CHECK(strstr(s.raw[3].data, DEL_WORD_T) != NULL);
+    CHECK(strstr(s.raw[4].data, ADD_WORD_T) != NULL);
+    CHECK(strstr(s.raw[5].data, ADD_WORD_T) != NULL);
+    CHECK(strstr(s.raw[3].data, "48;2;82;38;42") == NULL);
+    CHECK(strstr(s.raw[4].data, "48;2;36;68;46") == NULL);
+    CHECK(strstr(s.raw[6].data, "48;2;") == NULL); /* context */
     scr_free(&s);
     mx_close(&x);
 }
 
 static void test_render_padding(void) {
-    /* the mark ends the line: padding after it must not be highlighted */
+    /* the mark ends the line: it runs on to the edge of the row */
     static const char P[] = HDR "@@ -1 +1 @@\n-foo bar baz\n+foo bar qux\n";
     Mx x;
     Scr s;
@@ -709,13 +708,14 @@ static void test_render_padding(void) {
         int escapes = 0;
         for (const char *p = last + 1; *p; p++)
             if (*p == '\x1b') escapes++;
-        CHECK(escapes >= 2); /* back to the row color, then the final reset */
+        CHECK(escapes == 1); /* the last word style is the padding's: then only the reset */
         CHECK(raw[strlen(raw) - 1] == 'm');
     }
     Buf t;
     buf_init(&t);
     word_text(&s.raw[3], DEL_WORD_T, &t);
-    CHECK(strcmp(t.data, "baz") == 0);
+    CHECK(strncmp(t.data, "baz ", 4) == 0);
+    CHECK(t.len > 20 && strspn(t.data + 3, " ") == t.len - 3); /* only padding follows */
     buf_free(&t);
     scr_free(&s);
     mx_close(&x);
@@ -766,6 +766,99 @@ static void test_render_scrolled(void) {
             scr_free(&s);
         }
     }
+    mx_close(&x);
+}
+
+#define THIN_LEFT "\xe2\x96\x8f"  /* drawn in the blank right after the point */
+#define THIN_RIGHT "\xe2\x96\x95" /* drawn in the blank right before it */
+#define DEL_GUTTER_T "38;2;240;205;208;48;2;140;48;56m"
+#define ADD_GUTTER_T "38;2;205;235;212;48;2;34;112;64m"
+
+static void test_render_thin_lines(void) {
+    static const char P[] = HDR "@@ -1 +1 @@\n-  P { .. } => true,\n+  P { .. } | B { .. } => true,\n";
+    Mx x;
+    Scr s;
+    REQUIRE(mx_open(&x, P, sizeof P - 1));
+    draw(&x, 0, 8, 50, true, &s);
+    CHECK(geometry_ok(&s, 8, 50));
+    /* the removed row shows where words were added, in the blank there */
+    CHECK(strstr(s.plain[3].data, "P { .. }" THIN_LEFT "=> true,") != NULL);
+    CHECK(strstr(s.raw[3].data, "38;2;245;130;135;48;2;82;38;42m" THIN_LEFT) != NULL);
+    CHECK(strstr(s.plain[4].data, THIN_LEFT) == NULL);
+    scr_free(&s);
+    for (int cols = 1; cols <= 40; cols++) { /* scrolled and narrow windows */
+        for (size_t left = 0; left < 30; left++) {
+            draw(&x, left, 8, cols, cols % 2, &s);
+            CHECK(geometry_ok(&s, 8, cols));
+            scr_free(&s);
+        }
+    }
+    mx_close(&x);
+
+    /* words added before the first word of an indented line: the line goes on
+     * the right edge of the indent, never over a letter */
+    static const char Q[] = HDR "@@ -1,2 +1,2 @@\n-    ab, cd, EF, GH,\n-    IJ,\n"
+                                "+    ab, cd, EF,\n+    GH, IJ,\n";
+    REQUIRE(mx_open(&x, Q, sizeof Q - 1));
+    draw(&x, 0, 10, 50, true, &s);
+    CHECK(geometry_ok(&s, 10, 50));
+    CHECK(strstr(s.plain[4].data, "   " THIN_RIGHT "IJ,") != NULL);
+    scr_free(&s);
+    mx_close(&x);
+}
+
+static void test_render_gutters(void) {
+    static const char P[] = HDR "@@ -1,2 +1,2 @@\n k\n-int a = 1;\n+int a = 2;\n";
+    Mx x;
+    Scr s;
+    REQUIRE(mx_open(&x, P, sizeof P - 1));
+    draw(&x, 0, 8, 40, true, &s);
+    CHECK(strstr(s.raw[3].data, "48;2;") == NULL); /* context */
+    CHECK(strstr(s.raw[4].data, DEL_GUTTER_T) != NULL);
+    CHECK(strstr(s.raw[4].data, ADD_GUTTER_T) == NULL);
+    CHECK(strstr(s.raw[5].data, ADD_GUTTER_T) != NULL);
+    CHECK(strstr(s.raw[5].data, DEL_GUTTER_T) == NULL);
+    scr_free(&s);
+    draw(&x, 0, 8, 40, false, &s);
+    CHECK(strstr(s.raw[4].data, "38;5;224;48;5;88m") != NULL);
+    CHECK(strstr(s.raw[5].data, "38;5;194;48;5;28m") != NULL);
+    scr_free(&s);
+    mx_close(&x);
+}
+
+/* The style of the last run of text in a row: what its right edge is painted
+ * with. */
+static int ends_in(const Buf *raw, const char *style) {
+    const char *last = NULL;
+    for (const char *p = raw->data; (p = strstr(p, "\x1b[0;")) != NULL; p++)
+        if (strncmp(p, "\x1b[0m", 4) != 0) last = p;
+    return last != NULL && strncmp(last + 2, style, strlen(style)) == 0;
+}
+
+static void test_render_row_edge_and_indent(void) {
+    static const char P[] = HDR "@@ -1 +1,3 @@\n-    call(low, high, log, set);\n"
+                                "+    call(\n+        log,\n+    set);\n";
+    Mx x;
+    Scr s;
+    REQUIRE(mx_open(&x, P, sizeof P - 1));
+    draw(&x, 0, 10, 50, true, &s);
+    CHECK(geometry_ok(&s, 10, 50));
+    /* a new line break runs strong to the edge, a matched end does not */
+    CHECK(ends_in(&s.raw[4], ADD_WORD_T));
+    CHECK(ends_in(&s.raw[5], ADD_WORD_T));
+    CHECK(!ends_in(&s.raw[6], ADD_WORD_T));
+    scr_free(&s);
+    mx_close(&x);
+
+    /* a line with nothing in common, among lines that have: text strong,
+     * indent in the row colour */
+    static const char Q[] = HDR "@@ -1,2 +1 @@\n-  total = 1;\n-      zzz\n+  total = 2;\n";
+    REQUIRE(mx_open(&x, Q, sizeof Q - 1));
+    draw(&x, 0, 10, 50, true, &s);
+    CHECK(strstr(s.raw[4].data, "48;2;82;38;42m      \x1b[") != NULL);
+    CHECK(strstr(s.raw[4].data, DEL_WORD_T "zzz") != NULL);
+    CHECK(ends_in(&s.raw[4], DEL_WORD_T));
+    scr_free(&s);
     mx_close(&x);
 }
 
@@ -830,9 +923,12 @@ int main(void) {
     test_pairing();
     test_pairing_invariants();
     test_render_marks();
-    test_render_no_marks();
+    test_render_whole_rows();
     test_render_padding();
     test_render_scrolled();
+    test_render_thin_lines();
+    test_render_gutters();
+    test_render_row_edge_and_indent();
     test_render_wide();
     test_render_fuzz();
     TEST_DONE();

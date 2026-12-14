@@ -27,10 +27,17 @@ typedef struct {
     size_t len;
 } BlockLine;
 
-/* A changed byte range inside line `line` of a block. */
+/* A changed byte range inside line `line` of a block. Three kinds:
+ *  - a range of changed words (start < end);
+ *  - a whole line with nothing in common with the other side (whole is true,
+ *    the range is [0, length of the line));
+ *  - a point (start == end): the other side has words here that this one
+ *    lacks, shown as a thin line at that byte offset. */
 typedef struct {
     size_t line;
     Span span;
+    bool whole;
+    bool tail; /* the line break after the line is no match: the row runs changed to its edge */
 } BlockSpan;
 
 /* Blocks with more lines than this are compared line by line instead. */
@@ -41,8 +48,10 @@ typedef struct {
  * a line break between lines), so an inserted line shows up as a whole and a
  * changed line is matched with its real counterpart, wherever it sits.
  * Appends the changed ranges of every line to out (a Vec of BlockSpan),
- * sorted by line, then by position. Returns false and appends nothing when
- * the block is too large or too different for word marks to be useful. */
+ * sorted by line, then by position. A line that shares nothing with the
+ * other side is one `whole` span. However little the two sides have in
+ * common they are marked; false (and nothing appended) only means the block
+ * is too large to compare. */
 bool word_diff_block(const BlockLine *lines, size_t nd, size_t na, Vec *out);
 
 #endif

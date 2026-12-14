@@ -96,7 +96,7 @@ check("header shows file count and path", b"1/3 files" in s.out and b"big.txt" i
 check("hunk row drawn", b"@@ -0,0 +1,100 @@" in s.out)
 check("wave row drawn above the hunk row", WAVE in s.out and s.out.index(WAVE) < s.out.index(b"@@ -0,0 +1,100 @@"))
 check("wave spans the whole width", b"~" * 80 in s.out and b"~" * 81 not in s.out)
-check("added rows are green (truecolor)", b"48;2;36;68;46" in s.out)
+check("added rows are green (truecolor)", b"48;2;34;112;64" in s.out)
 check("bottom bar shows hints", b"q quit" in s.out and b"0%" not in s.out.split(b"READ-ONLY")[-1][:3])
 check("gutter line numbers", b"line 1" in s.out and b"line 20" in s.out and b"line 21" not in s.out)
 check("no content-derived escapes", b"\x1b[31m" not in s.out)
@@ -230,7 +230,7 @@ except Exception as e:
 del os.environ["COLORTERM"]
 s = Session([BIN, PATCH])
 s.wait_for(b"READ-ONLY")
-check("256-color fallback", b"48;5;22" in s.out and b"48;2;" not in s.out)
+check("256-color fallback", b"48;5;28" in s.out and b"48;2;" not in s.out)
 s.send(b"q"); s.status()
 os.environ["COLORTERM"] = "truecolor"
 
@@ -250,7 +250,7 @@ check("--no-color draws without colors", s.wait_for(b"READ-ONLY") and no_color_o
 s.send(b"q"); s.status()
 os.environ["NO_COLOR"] = ""
 s = Session([BIN, PATCH])
-check("empty NO_COLOR keeps the colors", s.wait_for(b"READ-ONLY") and b"48;2;36;68;46" in s.out)
+check("empty NO_COLOR keeps the colors", s.wait_for(b"READ-ONLY") and b"48;2;34;112;64" in s.out)
 s.send(b"q"); s.status()
 del os.environ["NO_COLOR"]
 

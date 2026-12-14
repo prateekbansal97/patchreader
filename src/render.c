@@ -15,6 +15,7 @@ typedef struct {
     const char *ctx_text, *add_text, *del_text;
     const char *mod_gutter, *mod_text; /* rows changed in place (side by side) */
     const char *add_word, *del_word, *mod_word; /* changed words inside a row */
+    const char *add_mark, *del_mark, *mod_mark; /* the thin line where the other side has more words */
     const char *match;               /* search matches */
     const char *sel;                 /* selected entry in the file list */
 } Theme;
@@ -27,16 +28,19 @@ static const Theme THEME_TRUE = {
     .wave = "\x1b[0;38;2;110;110;110m",
     .note = "\x1b[0;2m",
     .ctx_gutter = "\x1b[0;38;2;120;120;120m",
-    .add_gutter = "\x1b[0;38;2;120;150;125;48;2;36;68;46m",
-    .del_gutter = "\x1b[0;38;2;160;125;125;48;2;82;38;42m",
+    .add_gutter = "\x1b[0;38;2;205;235;212;48;2;34;112;64m",
+    .del_gutter = "\x1b[0;38;2;240;205;208;48;2;140;48;56m",
     .ctx_text = "\x1b[0m",
     .add_text = "\x1b[0;38;2;220;220;220;48;2;36;68;46m",
     .del_text = "\x1b[0;38;2;220;220;220;48;2;82;38;42m",
-    .mod_gutter = "\x1b[0;38;2;125;150;205;48;2;38;58;92m",
+    .mod_gutter = "\x1b[0;38;2;208;222;245;48;2;56;98;160m",
     .mod_text = "\x1b[0;38;2;220;220;220;48;2;38;58;92m",
     .add_word = "\x1b[0;1;38;2;240;240;240;48;2;34;112;64m",
     .del_word = "\x1b[0;1;38;2;240;240;240;48;2;140;48;56m",
     .mod_word = "\x1b[0;1;38;2;240;240;240;48;2;56;98;160m",
+    .add_mark = "\x1b[0;38;2;120;220;150;48;2;36;68;46m",
+    .del_mark = "\x1b[0;38;2;245;130;135;48;2;82;38;42m",
+    .mod_mark = "\x1b[0;38;2;130;175;245;48;2;38;58;92m",
     .match = "\x1b[0;30;48;2;214;178;62m",
     .sel = "\x1b[0;1;38;2;240;240;240;48;2;70;90;130m",
 };
@@ -49,16 +53,19 @@ static const Theme THEME_256 = {
     .wave = "\x1b[0;38;5;242m",
     .note = "\x1b[0;2m",
     .ctx_gutter = "\x1b[0;38;5;244m",
-    .add_gutter = "\x1b[0;38;5;108;48;5;22m",
-    .del_gutter = "\x1b[0;38;5;138;48;5;52m",
+    .add_gutter = "\x1b[0;38;5;194;48;5;28m",
+    .del_gutter = "\x1b[0;38;5;224;48;5;88m",
     .ctx_text = "\x1b[0m",
     .add_text = "\x1b[0;38;5;252;48;5;22m",
     .del_text = "\x1b[0;38;5;252;48;5;52m",
-    .mod_gutter = "\x1b[0;38;5;110;48;5;17m",
+    .mod_gutter = "\x1b[0;38;5;153;48;5;25m",
     .mod_text = "\x1b[0;38;5;252;48;5;17m",
     .add_word = "\x1b[0;1;38;5;255;48;5;28m",
     .del_word = "\x1b[0;1;38;5;255;48;5;88m",
     .mod_word = "\x1b[0;1;38;5;255;48;5;25m",
+    .add_mark = "\x1b[0;38;5;84;48;5;22m",
+    .del_mark = "\x1b[0;38;5;210;48;5;52m",
+    .mod_mark = "\x1b[0;38;5;111;48;5;17m",
     .match = "\x1b[0;38;5;16;48;5;178m",
     .sel = "\x1b[0;1;38;5;255;48;5;24m",
 };
@@ -82,6 +89,9 @@ static const Theme THEME_MONO = {
     .add_word = "\x1b[0;7m",
     .del_word = "\x1b[0;7m",
     .mod_word = "\x1b[0;7m",
+    .add_mark = "\x1b[0;1m",
+    .del_mark = "\x1b[0;1m",
+    .mod_mark = "\x1b[0;1m",
     .match = "\x1b[0;1;7m",
     .sel = "\x1b[0;7m",
 };
@@ -263,6 +273,7 @@ typedef struct {
     bool valid;   /* [first, end) is a block that was looked at */
     size_t first, end;
     bool ok;      /* word marks were found for it */
+    bool pure;    /* only removed rows, or only added ones: nothing to compare with */
     Vec spans;    /* BlockSpan; line = model row - first */
 } BlockCache;
 
@@ -274,6 +285,7 @@ static void block_load(const Model *m, size_t idx, BlockCache *bc) {
     const Row *rows = m->rows.data;
     bc->valid = true;
     bc->ok = false;
+    bc->pure = false;
     bc->first = idx;
     bc->end = idx + 1;
     bc->spans.len = 0;
@@ -293,7 +305,11 @@ static void block_load(const Model *m, size_t idx, BlockCache *bc) {
         while (a0 < n && rows[a0].kind == ROW_DEL && a0 - d0 <= limit) a0++;
     size_t a1 = a0;
     while (a1 < n && rows[a1].kind == ROW_ADD && a1 - d0 <= limit) a1++;
-    if (a1 - d0 > limit || a0 == d0 || a1 == a0) return; /* too big, or only one side */
+    if (a1 - d0 > limit) return; /* too big */
+    if (a0 == d0 || a1 == a0) { /* only one side: every word of the rows is new (or gone) */
+        bc->pure = true;
+        return;
+    }
     if (idx < d0 || idx >= a1) return;
 
     bc->first = d0;
@@ -307,26 +323,54 @@ static void block_load(const Model *m, size_t idx, BlockCache *bc) {
     free(lines);
 }
 
+/* What is changed in an added or removed row. */
+typedef enum {
+    WORDS_NONE, /* nothing: every word of the row is also on the other side */
+    WORDS_SOME, /* the ranges (and thin lines) in the spans */
+    WORDS_ALL   /* all of it: nothing of the row is on the other side */
+} Words;
+
 /* The changed words of an added or removed row: found by comparing its whole
- * change block, or, when the block is too large or too different, against the
- * row's partner. Returns false when the whole row should be drawn plainly. */
-static bool word_spans(const Model *m, size_t idx, BlockCache *bc, Vec *spans) {
+ * change block, or, when the block is too large, against the row's partner.
+ * A row with no row of the other side to compare with is changed as a
+ * whole. Thin lines are spans with start == end. */
+static Words word_spans(const Model *m, size_t idx, BlockCache *bc, Vec *spans, bool *tail) {
+    *tail = false;
     const Row *r = vec_at(&m->rows, idx);
-    if (r->kind != ROW_ADD && r->kind != ROW_DEL) return false;
+    if (r->kind != ROW_ADD && r->kind != ROW_DEL) return WORDS_NONE;
     if (!bc->valid || idx < bc->first || idx >= bc->end) block_load(m, idx, bc);
+    if (bc->pure) return WORDS_ALL;
     if (bc->ok) {
         for (size_t i = 0; i < bc->spans.len; i++) {
             const BlockSpan *b = vec_at(&bc->spans, i);
             if (b->line + bc->first == idx) {
+                if (b->whole) return WORDS_ALL;
+                if (b->tail) {
+                    *tail = true;
+                    continue;
+                }
                 Span *sp = vec_push(spans);
                 *sp = b->span;
             } else if (b->line + bc->first > idx) {
                 break;
             }
         }
-        return spans->len > 0;
+        /* a thin line inside a changed range would not show */
+        size_t keep = 0;
+        for (size_t i = 0; i < spans->len; i++) {
+            Span sp = *(Span *)vec_at(spans, i);
+            bool hidden = false;
+            if (sp.start == sp.end)
+                for (size_t k = 0; k < spans->len; k++) {
+                    const Span *o = vec_at(spans, k);
+                    if (o->start < o->end && o->start <= sp.start && sp.start < o->end) hidden = true;
+                }
+            if (!hidden) *(Span *)vec_at(spans, keep++) = sp;
+        }
+        spans->len = keep;
+        return spans->len > 0 || *tail ? WORDS_SOME : WORDS_NONE;
     }
-    if (!r->has_pair) return false;
+    if (!r->has_pair) return WORDS_ALL;
     const Row *p = vec_at(&m->rows, r->pair);
     Vec other;
     vec_init(&other, sizeof(Span));
@@ -334,7 +378,8 @@ static bool word_spans(const Model *m, size_t idx, BlockCache *bc, Vec *spans) {
     if (r->kind == ROW_DEL) ok = word_diff(r->text, r->len, p->text, p->len, spans, &other);
     else ok = word_diff(p->text, p->len, r->text, r->len, &other, spans);
     vec_free(&other);
-    return ok && spans->len > 0;
+    if (!ok) return WORDS_ALL; /* too different for word marks: all of it changed */
+    return spans->len > 0 ? WORDS_SOME : WORDS_NONE;
 }
 
 /* Draws the part of text columns [c0, c1) that falls inside the visible
@@ -352,11 +397,37 @@ static size_t draw_part(Buf *o, const char *style, const Row *r, size_t c0, size
 
 /* Row text in segments: plain parts in text_style, changed words in word_style. */
 static size_t draw_words(Buf *o, const Row *r, const Vec *spans, const char *text_style,
-                         const char *word_style, size_t left, size_t cw) {
+                         const char *word_style, const char *mark_style, size_t left, size_t cw) {
     size_t shown = 0, pos = 0, col = 0;
     for (size_t i = 0; i < spans->len; i++) {
         const Span *sp = vec_at(spans, i);
         if (sp->start < pos || sp->end > r->len || sp->end < sp->start) continue;
+        if (sp->start == sp->end) { /* a thin line, drawn in place of a blank beside it */
+            if (mark_style == NULL) continue;
+            size_t at = sp->start;
+            bool right = false; /* the blank before the point, line on its right edge */
+            if (at < r->len && r->text[at] != ' ') {
+                if (at > pos && r->text[at - 1] == ' ') {
+                    at--;
+                    right = true;
+                } else {
+                    continue;
+                }
+            }
+            size_t c = text_width(r->text, at);
+            if (at > pos) {
+                shown += draw_part(o, text_style, r, col, c, left, cw);
+                col = c;
+            }
+            if (c >= left && c - left < cw) {
+                buf_puts(o, mark_style);
+                buf_puts(o, right ? "\xe2\x96\x95" : "\xe2\x96\x8f"); /* RIGHT / LEFT ONE EIGHTH BLOCK */
+                shown++;
+            }
+            col = c + 1;
+            pos = at < r->len ? at + 1 : at;
+            continue;
+        }
         if (sp->start > pos) {
             size_t c1 = text_width(r->text, sp->start);
             shown += draw_part(o, text_style, r, col, c1, left, cw);
@@ -395,7 +466,7 @@ static void draw_text_row(Buf *o, const Theme *t, const RenderView *v, const Row
         buf_putc(o, ' ');
         Vec spans;
         vec_init(&spans, sizeof(Span));
-        if (search_marks(v, r, &spans)) used = 1 + draw_words(o, r, &spans, style, t->match, 0, cols - 1);
+        if (search_marks(v, r, &spans)) used = 1 + draw_words(o, r, &spans, style, t->match, NULL, 0, cols - 1);
         else used = 1 + text_window(o, r->text, r->len, 0, cols - 1);
         vec_free(&spans);
         buf_puts(o, style);
@@ -434,11 +505,11 @@ static bool sel_in_row(const Selection *s, size_t vi, int pi, size_t wl, size_t 
 
 /* Window columns [a, b) of a row, plain or with its marked words. */
 static void draw_segment(Buf *o, const Row *r, const Vec *spans, bool marked, const char *text_style,
-                         const char *word_style, size_t wl, size_t a, size_t b) {
+                         const char *word_style, const char *mark_style, size_t wl, size_t a, size_t b) {
     if (a >= b) return;
     size_t shown;
     if (marked) {
-        shown = draw_words(o, r, spans, text_style, word_style, wl + a, b - a);
+        shown = draw_words(o, r, spans, text_style, word_style, mark_style, wl + a, b - a);
     } else {
         buf_puts(o, text_style);
         shown = text_window(o, r->text, r->len, wl + a, b - a);
@@ -453,35 +524,53 @@ static void draw_segment(Buf *o, const Row *r, const Vec *spans, bool marked, co
 static void draw_cells(Buf *o, const Theme *t, const RenderView *v, const Row *r, size_t idx,
                        const char *text_style, const char *gutter_style, const char *word_style,
                        size_t wl, size_t cw, bool selected, size_t sa, size_t sb, BlockCache *bc) {
-    Vec spans;
+    Vec spans, found;
     vec_init(&spans, sizeof(Span));
-    bool marked = false;
-    if (search_marks(v, r, &spans)) {
+    vec_init(&found, sizeof(Span));
+    bool tail;
+    Words words = word_spans(v->model, idx, bc, &spans, &tail);
+    if (words == WORDS_ALL && !v->mono) text_style = word_style; /* nothing of it is on the other side */
+    bool marked = words == WORDS_SOME;
+    /* a change that runs to the end of the text runs on to the edge of the row */
+    const char *tail_style = text_style;
+    if (marked && !v->mono) {
+        if (tail) tail_style = word_style;
+        else if (spans.len > 0) {
+            const Span *last = vec_at(&spans, spans.len - 1);
+            if (last->start < last->end && last->end == r->len) tail_style = word_style;
+        }
+    }
+    const char *mark_style = word_style == t->add_word ? t->add_mark
+                             : word_style == t->del_word ? t->del_mark : t->mod_mark;
+    if (search_marks(v, r, &found)) {
+        vec_free(&spans);
+        spans = found;
         marked = true;
         word_style = t->match;
-    } else if (word_spans(v->model, idx, bc, &spans)) {
-        marked = true;
+        mark_style = NULL;
+    } else {
+        vec_free(&found);
     }
     if (!selected) {
         size_t shown;
         if (marked) {
-            shown = draw_words(o, r, &spans, text_style, word_style, wl, cw);
+            shown = draw_words(o, r, &spans, text_style, word_style, mark_style, wl, cw);
         } else {
             buf_puts(o, text_style);
             shown = text_window(o, r->text, r->len, wl, cw);
         }
-        if (shown < cw) buf_puts(o, text_style);
+        if (shown < cw) buf_puts(o, tail_style);
         if (r->no_eol && shown < cw) {
             buf_puts(o, gutter_style);
             shown += text_window(o, "  [no newline]", 14, 0, cw - shown);
         }
         pad(o, cw - shown);
     } else {
-        draw_segment(o, r, &spans, marked, text_style, word_style, wl, 0, sa);
+        draw_segment(o, r, &spans, marked, text_style, word_style, mark_style, wl, 0, sa);
         buf_puts(o, t->sel);
         size_t shown = text_window(o, r->text, r->len, wl + sa, sb - sa);
         pad(o, sb - sa - shown);
-        draw_segment(o, r, &spans, marked, text_style, word_style, wl, sb, cw);
+        draw_segment(o, r, &spans, marked, text_style, word_style, mark_style, wl, sb, cw);
     }
     vec_free(&spans);
 }

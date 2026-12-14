@@ -16,11 +16,13 @@
     } while (0)
 
 /* The lines of a block and what word_diff_block made of them, rendered as
- * text with every changed span in [ ]. */
+ * text with every changed span in [ ] and every thin-line point as |. Which
+ * lines run changed to the edge of the row is kept in tail[]. */
 typedef struct {
     bool ok;
     size_t n;
     char **marked;
+    bool *tail;
     Vec spans;
 } Blk;
 
@@ -33,9 +35,9 @@ static char *heap(const char *s, size_t n) { /* exact size so ASan flags overrea
 static void blk_free(Blk *b) {
     for (size_t i = 0; i < b->n; i++) free(b->marked[i]);
     free(b->marked);
+    free(b->tail);
     vec_free(&b->spans);
 }
-
 
 static char *terminated(const Buf *out) {
     char *p = xmalloc(out->len + 1);
@@ -58,6 +60,7 @@ static void blk_run(Blk *b, const char *const *lines, size_t nd, size_t na) {
     b->ok = word_diff_block(bl, nd, na, &b->spans);
     b->n = n;
     b->marked = xmalloc(n ? n * sizeof *b->marked : 1);
+    b->tail = xcalloc(n ? n : 1, sizeof *b->tail);
 
     size_t si = 0;
     for (size_t i = 0; i < n; i++) {
@@ -67,10 +70,19 @@ static void blk_run(Blk *b, const char *const *lines, size_t nd, size_t na) {
         for (; si < b->spans.len; si++) {
             const BlockSpan *s = vec_at(&b->spans, si);
             if (s->line != i) break;
+            if (s->tail) {
+                b->tail[i] = true;
+                continue;
+            }
+            if (s->span.start < pos) continue; /* a point inside a range: not shown */
             buf_append(&out, bl[i].text + pos, s->span.start - pos);
-            buf_putc(&out, '[');
-            buf_append(&out, bl[i].text + s->span.start, s->span.end - s->span.start);
-            buf_putc(&out, ']');
+            if (s->span.start == s->span.end && !s->whole) {
+                buf_putc(&out, '|');
+            } else {
+                buf_putc(&out, '[');
+                buf_append(&out, bl[i].text + s->span.start, s->span.end - s->span.start);
+                buf_putc(&out, ']');
+            }
             pos = s->span.end;
         }
         buf_append(&out, bl[i].text + pos, bl[i].len - pos);
@@ -82,21 +94,40 @@ static void blk_run(Blk *b, const char *const *lines, size_t nd, size_t na) {
     free(bl);
 }
 
-/* Spans must be sorted by line then position, non-empty, inside their line
- * and never overlap or touch. */
+/* Entries are sorted by line then position and stay inside their line;
+ * ranges never overlap or touch each other (a point may sit at the edge of,
+ * or inside, a range). A line has at most one tail entry, sorted last. */
 static void check_spans(const Blk *b, const char *const *lines) {
-    size_t prev_line = 0, prev_end = 0;
+    size_t prev_line = 0, prev_start = 0, range_end = 0;
+    bool seen_range = false, seen_tail = false;
     for (size_t i = 0; i < b->spans.len; i++) {
         const BlockSpan *s = vec_at(&b->spans, i);
         CHECK(s->line < b->n);
         if (s->line >= b->n) return;
-        CHECK(s->span.start < s->span.end);
-        CHECK(s->span.end <= strlen(lines[s->line]));
-        if (i > 0) {
-            CHECK(s->line > prev_line || (s->line == prev_line && s->span.start > prev_end));
+        if (i == 0 || s->line != prev_line) {
+            CHECK(i == 0 || s->line > prev_line);
+            prev_start = range_end = 0;
+            seen_range = seen_tail = false;
         }
+        CHECK(!seen_tail);
+        CHECK(s->span.start >= prev_start);
         prev_line = s->line;
-        prev_end = s->span.end;
+        prev_start = s->span.start;
+        if (s->tail) {
+            CHECK(!s->whole);
+            seen_tail = true;
+            continue;
+        }
+        CHECK(s->span.start <= s->span.end);
+        CHECK(s->span.end <= strlen(lines[s->line]));
+        if (s->whole) {
+            CHECK(s->span.start == 0 && s->span.end == strlen(lines[s->line]));
+        }
+        if (s->span.start < s->span.end) {
+            if (seen_range) CHECK(s->span.start > range_end);
+            range_end = s->span.end;
+            seen_range = true;
+        }
     }
 }
 
@@ -119,14 +150,17 @@ static void test_screenshot_comment(void) {
     REQUIRE(b.ok);
     check_spans(&b, L);
     CHECK(strcmp(b.marked[0], "/* Moves to the next (dir > 0) or previous match of the active query[ in the]") == 0);
-    CHECK(strcmp(b.marked[1], " *[ current file, wrapping] around at the ends. */") == 0);
+    CHECK(strcmp(b.marked[1], " *[ current file, wrapping] around at the ends.| */") == 0);
     CHECK(strcmp(b.marked[2], "static [void] search_step(Nav *n, const Model *m, int dir, int rows) {") == 0);
     CHECK(strcmp(b.marked[3], "/* Moves to the next (dir > 0) or previous match of the active query[, wrapping]") == 0);
-    CHECK(strcmp(b.marked[4], " * around at the ends.[ A search of all files goes through every file of the]") == 0);
-    /* inserted lines are marked from end to end */
-    CHECK(strcmp(b.marked[5], "[ * patch in order and may land in another file: the result is then true, and]") == 0);
-    CHECK(strcmp(b.marked[6], "[ * the caller must rebuild the model (top is already near the match, nav_clamp]") == 0);
-    CHECK(strcmp(b.marked[7], " [* fits it to the new file).] */") == 0);
+    CHECK(strcmp(b.marked[4], " *| around at the ends.[ A search of all files goes through every file of the]") == 0);
+    /* inserted lines are marked whole (their indent apart) and run to the
+     * edge of the row; a line whose break is matched does not */
+    CHECK(b.tail[4] && b.tail[5] && b.tail[6]);
+    CHECK(!b.tail[0] && !b.tail[2] && !b.tail[8]);
+    CHECK(strcmp(b.marked[5], " [* patch in order and may land in another file: the result is then true, and]") == 0);
+    CHECK(strcmp(b.marked[6], " [* the caller must rebuild the model (top is already near the match, nav_clamp]") == 0);
+    CHECK(strcmp(b.marked[7], "[ * fits it to the new file).] */") == 0);
     CHECK(strcmp(b.marked[8], "static [bool] search_step(Nav *n, const Model *m, int dir, int rows) {") == 0);
     blk_free(&b);
 }
@@ -136,7 +170,7 @@ static void test_screenshot_return(void) {
     Blk b;
     blk_run(&b, L, 1, 1);
     REQUIRE(b.ok);
-    CHECK(strcmp(b.marked[0], "        return;") == 0);
+    CHECK(strcmp(b.marked[0], "        return|;") == 0);
     CHECK(strcmp(b.marked[1], "        return[ false];") == 0);
     blk_free(&b);
 }
@@ -202,19 +236,20 @@ static void test_big_insertion(void) {
     REQUIRE(b.ok);
     check_spans(&b, SEARCH);
 
-    /* removed side: only the renamed identifiers, never the indentation */
-    CHECK(strcmp(b.marked[0], "    size_t [first] = SIZE_MAX, [last] = SIZE_MAX, [next] = SIZE_MAX, [prev] = SIZE_MAX, total = 0;") == 0);
-    CHECK(strcmp(b.marked[1], "    for (size_t i = 0; i < [m]->rows.len; i++) {") == 0);
+    /* removed side: the renamed identifiers; indentation only where the
+     * first word of the line changed too */
+    CHECK(strcmp(b.marked[0], "    size_t [first] = SIZE_MAX, [last] = SIZE_MAX, [next] = SIZE_MAX, [prev] = SIZE_MAX,| total = 0;") == 0);
+    CHECK(strcmp(b.marked[1], "    |for (size_t i = 0; i < [m]->rows.len; i++) {") == 0);
     CHECK(strcmp(b.marked[2], "        if (!row_matches(n, vec_at(&[m]->rows, i), icase)) continue;") == 0);
     CHECK(strcmp(b.marked[3], "        total++;") == 0);
     CHECK(strcmp(b.marked[4], "        if ([first] == SIZE_MAX) [first] = i;") == 0);
-    CHECK(strcmp(b.marked[5], "        [last] = i;") == 0);
+    CHECK(strcmp(b.marked[5], "[        last] = i;") == 0);
 
-    /* added side: the new comment and declarations are marked end to end */
+    /* added side: the new comment and declarations are marked, indent apart */
     size_t a = SEARCH_ND;
-    CHECK(strcmp(b.marked[a + 1], "[    /* Matches are ordered by (file, row); the search starts at (n->file, from_*). */]") == 0);
-    CHECK(strcmp(b.marked[a + 7], "[        size_t f = all ? k : n->file;]") == 0);
-    CHECK(strcmp(b.marked[a + 8], "[        Model other;]") == 0);
+    CHECK(strcmp(b.marked[a + 1], "    [/* Matches are ordered by (file, row); the search starts at (n->file, from_*). */]") == 0);
+    CHECK(strcmp(b.marked[a + 7], "        [size_t f = all ? k : n->file;]") == 0);
+    CHECK(strcmp(b.marked[a + 8], "        [Model other;]") == 0);
     /* ... while the loop that was only moved deeper keeps its text unmarked */
     CHECK(strcmp(b.marked[a + 15], "        for (size_t i = 0; i < [mm]->rows.len; i++) {") == 0);
     CHECK(strcmp(b.marked[a + 16], "            if (!row_matches(n, vec_at(&[mm]->rows, i), icase)) continue;") == 0);
@@ -270,12 +305,134 @@ static void test_indentation_only(void) {
     blk_free(&b);
 }
 
-static void test_not_enough_in_common(void) {
+/* However little is in common, the block is marked, not given up on. */
+static void test_nothing_in_common(void) {
     static const char *const L[] = {"alpha beta gamma", "delta epsilon", "zeta eta theta", "iota kappa lambda"};
     Blk b;
     blk_run(&b, L, 2, 2);
-    CHECK(!b.ok);
-    CHECK(b.spans.len == 0);
+    REQUIRE(b.ok);
+    check_spans(&b, L);
+    CHECK(strcmp(b.marked[0], "[alpha beta gamma]") == 0);
+    CHECK(strcmp(b.marked[1], "[delta epsilon]") == 0);
+    CHECK(strcmp(b.marked[2], "[zeta eta theta]") == 0);
+    CHECK(strcmp(b.marked[3], "[iota kappa lambda]") == 0);
+    for (size_t i = 0; i < b.spans.len; i++) CHECK(((const BlockSpan *)vec_at(&b.spans, i))->whole);
+    blk_free(&b);
+}
+
+/* ---- the PyCharm reference cases ---- */
+
+static void test_reworded_comment(void) {
+    static const char *const L[] = {
+        "/// The bounds a plot whose data is `pixels` wide and high shows: `bounds` with each end moved",
+        "/// out to the labelled tick beyond it, so that every axis begins and ends on a tick, but for the",
+        "/// ends whose limits the settings set, which stay where they are.",
+        "/// The room, in points, that a plot keeps between its data and its spines so that its markers are",
+        "/// drawn whole: half the largest marker and its edge, or none if it draws no markers.",
+    };
+    Blk b;
+    blk_run(&b, L, 3, 2);
+    REQUIRE(b.ok);
+    check_spans(&b, L);
+    /* the comment lead is never a change, "so that" is kept */
+    CHECK(strcmp(b.marked[1], "/// [out to the labelled tick beyond it,] so that [every axis begins and ends on a tick, but for the]") == 0);
+    /* a thin line where words were added */
+    CHECK(strstr(b.marked[3], "data| and ") != NULL);
+    CHECK(strncmp(b.marked[4], "/// [", 5) == 0);
+    blk_free(&b);
+}
+
+static void test_split_call(void) {
+    static const char *const L[] = {
+        "            let (lo, hi) = snap_to_ticks(low, high, log, (pixels[i], TICK_SPACING[i]), set);",
+        "        let ticks = |pad: f64| {",
+        "            snap_to_ticks(",
+        "                low - pad,",
+        "                high + pad,",
+        "                log,",
+        "                (pixels[i], TICK_SPACING[i]),",
+        "                set,",
+        "            )",
+        "        };",
+    };
+    Blk b;
+    blk_run(&b, L, 1, 9);
+    REQUIRE(b.ok);
+    check_spans(&b, L);
+    static const char OLD[] = "            let [(lo, hi) = ]snap_to_ticks(low[, ]high[, ]log,| (pixels[i], TICK_SPACING[i]),| set[)";
+    CHECK(strncmp(b.marked[0], OLD, sizeof OLD - 1) == 0);
+    /* rows that are new breaks of an old line run to the edge */
+    CHECK(b.tail[2] && b.tail[5] && b.tail[6] && b.tail[7]);
+    blk_free(&b);
+}
+
+static void test_word_inserted(void) {
+    static const char *const L[] = {"            Mark::Line { .. } | Mark::Points { .. } => true,",
+                                    "            Mark::Line { .. } | Mark::Points { .. } | Mark::Bars { .. } => true,"};
+    Blk b;
+    blk_run(&b, L, 1, 1);
+    REQUIRE(b.ok);
+    CHECK(strcmp(b.marked[0], "            Mark::Line { .. } | Mark::Points { .. }| => true,") == 0);
+    CHECK(strcmp(b.marked[1], "            Mark::Line { .. } | Mark::Points { .. } [| Mark::Bars { .. } ]=> true,") == 0);
+    blk_free(&b);
+}
+
+static void test_moved_line_break(void) {
+    static const char *const L[] = {
+        "    axis_ticks_every, legend_corner, legend_layout, LegendEntry, LEGEND_SPACING, TICK_LENGTH,",
+        "    TICK_SPACING,",
+        "    axis_ticks_every, legend_corner, legend_layout, AxisTicks, LegendEntry, LEGEND_SPACING,",
+        "    TICK_LENGTH, TICK_SPACING,",
+    };
+    Blk b;
+    blk_run(&b, L, 2, 2);
+    REQUIRE(b.ok);
+    check_spans(&b, L);
+    CHECK(strstr(b.marked[0], "legend_layout,| LegendEntry") != NULL);
+    CHECK(strcmp(b.marked[1], "    |TICK_SPACING,") == 0);
+    CHECK(!b.tail[0]); /* the line break is matched */
+    blk_free(&b);
+}
+
+static void test_reindented_call(void) {
+    static const char *const L[] = {
+        "            let x = axis_ticks_every(",
+        "                x_low,",
+        "                TICK_SPACING[0],",
+        "            );",
+        "        let ticks = |pad: f64| {",
+        "            let x = axis_ticks_every(",
+        "                x_low - pad,",
+        "                TICK_SPACING[0],",
+        "            );",
+        "        };",
+    };
+    Blk b;
+    blk_run(&b, L, 4, 6);
+    REQUIRE(b.ok);
+    check_spans(&b, L);
+    /* an indent that only changed its length is no change */
+    for (size_t i = 0; i < 4; i++) CHECK(b.marked[i][0] == ' ');
+    blk_free(&b);
+}
+
+static void test_semicolon_keeps_its_break(void) {
+    static const char *const L[] = {
+        "                            let asked =",
+        "                                observed_view(ui, data, &mut self.data.time_axis, settings, &owner);",
+        "                            match asked {",
+        "                        asked = observed_view(ui, data, &mut self.data.time_axis, settings, &owner)",
+        "                            .map(|(choice, placed)| (choice, placed, key.clone(), title));",
+        "                    }",
+    };
+    Blk b;
+    blk_run(&b, L, 3, 3);
+    REQUIRE(b.ok);
+    check_spans(&b, L);
+    CHECK(strstr(b.marked[1], "&owner|);") != NULL); /* the final ; is no change */
+    CHECK(!b.tail[1]);
+    /* a wholly changed line keeps its indent plain */
+    CHECK(strcmp(b.marked[2], "                            [match asked {]") == 0);
     blk_free(&b);
 }
 
@@ -483,7 +640,13 @@ int main(void) {
     test_unchanged_lines_between();
     test_line_inserted_inside();
     test_indentation_only();
-    test_not_enough_in_common();
+    test_nothing_in_common();
+    test_reworded_comment();
+    test_split_call();
+    test_word_inserted();
+    test_moved_line_break();
+    test_reindented_call();
+    test_semicolon_keeps_its_break();
     test_empty_sides();
     test_empty_lines();
     test_utf8_and_tabs();

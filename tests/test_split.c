@@ -428,7 +428,8 @@ static void test_frame_split(void) {
     draw(&x.m, &x.p, 14, 100, o, &s);
     CHECK(strstr(s.raw[4].data, "48;2;38;58;92") != NULL);
     CHECK(strstr(s.raw[4].data, "48;2;56;98;160") != NULL); /* its changed words */
-    CHECK(strstr(s.raw[5].data, "48;2;36;68;46") != NULL);
+    CHECK(strstr(s.raw[5].data, "48;2;34;112;64") != NULL); /* wholly new: strong */
+    CHECK(strstr(s.raw[5].data, "48;2;36;68;46") == NULL);
     CHECK(strstr(s.raw[5].data, "48;2;38;58;92") == NULL);
     CHECK(strstr(s.raw[3].data, "48;2;") == NULL); /* context has no background */
     scr_free(&s);
@@ -437,7 +438,7 @@ static void test_frame_split(void) {
     REQUIRE(fx_open(&x, P_DELONLY));
     model_set_layout(&x.m, true, 0);
     draw(&x.m, &x.p, 12, 100, o, &s);
-    CHECK(strstr(s.raw[4].data, "48;2;82;38;42") != NULL); /* removed: red */
+    CHECK(strstr(s.raw[4].data, "48;2;140;48;56") != NULL); /* wholly removed: strong red */
     CHECK(has(&s, 5, "one"));
     CHECK(s.plain[4].data[1] == 'o'); /* on the left, the right side is empty */
     scr_free(&s);
