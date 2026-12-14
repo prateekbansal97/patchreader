@@ -14,7 +14,7 @@
 #include "text.h"
 #include "util.h"
 
-#define PR_VERSION "1.2.0"
+#define PR_VERSION "1.3.0"
 
 static void usage(FILE *out) {
     fputs("usage: patchreader [options] <patch-file | ->\n"
